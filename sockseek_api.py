@@ -7,7 +7,7 @@ file from a directory that is shared between the two containers (the API does no
 Settings (environment / data.env):
     SOCKSEEK_URL           daemon URL, e.g. http://sockseek:5030 (setting it turns the Soulseek features on)
     SOCKSEEK_OUTPUT_DIR    a directory as the DAEMON sees it, where the bot's downloads go (default /data/discodrome)
-    SOCKSEEK_OUTPUT_MOUNT  the same directory as the BOT sees it (default /sockseek-out)
+    SOCKSEEK_OUTPUT_MOUNT  the same directory as the BOT sees it (default /sockseek)
     SOCKSEEK_POLL_S        how often the job is checked, in seconds (default 0.5)
     SOCKSEEK_FAST_SEARCH   1 (default): a song search downloads the first good result; 0 waits for all results
 The Soulseek login, yt-dlp fallback options etc. are part of the daemon's own configuration.
@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 BASE_URL = (os.getenv("SOCKSEEK_URL") or "http://sockseek:5030").rstrip("/")
 OUT_DIR = (os.getenv("SOCKSEEK_OUTPUT_DIR") or "/data/discodrome").rstrip("/")
-OUT_MOUNT = (os.getenv("SOCKSEEK_OUTPUT_MOUNT") or "/sockseek-out").rstrip("/")
+OUT_MOUNT = (os.getenv("SOCKSEEK_OUTPUT_MOUNT") or "/sockseek").rstrip("/")
 POLL_S = float(os.getenv("SOCKSEEK_POLL_S") or 0.5)
 AUDIO_EXT = {".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav", ".aac", ".wma", ".webm"}
 STREAMABLE_EXT = {".mp3", ".flac", ".ogg", ".opus", ".wav"}  # can be decoded from the start while they grow
