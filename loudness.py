@@ -1,8 +1,9 @@
 ''' Loudness normalisation (EBU R128 loudnorm).
 
 Songs from the Subsonic server are streamed, so they are normalised in a single pass.
-Songs fetched from Soulseek/YouTube are measured once when they are downloaded (two-pass loudnorm,
-linear gain) and the measurement is stored next to the cached file.
+Songs fetched from Soulseek/YouTube are measured in the background after they are downloaded; until the
+measurement is done they are normalised in a single pass, then playback continues from the same position
+with the measurement (two-pass loudnorm, linear gain). It is stored next to the cached file.
 
 Settings (environment / data.env): NORMALIZE_AUDIO (1; 0 = the old ReplayGain-tag-only behaviour),
 LOUDNORM_I (target loudness in LUFS, default -16), LOUDNORM_TP (true peak limit in dBTP, default -1.5),

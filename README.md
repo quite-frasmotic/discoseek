@@ -20,8 +20,8 @@ A Discord music bot that seamlessly streams music from your personal music serve
 
 | Command | Description |
 |---------|-------------|
-| `/play` | Place a specified track, album, or playlist at the end of the queue and start playing. Also takes a Spotify or YouTube link (a playlist link adds up to 100 songs as they finish downloading) |
-| `/next` | Place a specified track next in the queue and start playing (also takes a Spotify or YouTube link) |
+| `/play` | Place a track at the end of the queue and start playing; the library is searched first, then Soulseek/YouTube. Add "album" or "full album" to the query to queue a whole album (library first, then Soulseek). Also takes a Spotify or YouTube link; a playlist or album link adds up to 100 songs as they finish downloading |
+| `/next` | Place a track next in the queue and start playing (also takes a Spotify or YouTube link) |
 | `/disco` | Play an artist's entire discography |
 | `/queue` | View the current queue |
 | `/clear` | Clear the current queue |
@@ -32,17 +32,8 @@ A Discord music bot that seamlessly streams music from your personal music serve
 | `/download` | Download the audio file of the current track |
 | `/autoplay` | Toggle autoplay |
 | `/playlists` | List available playlists |
-| `/playlist` | List songs in a playlist |
-| `/sync` | Sync application commnads (owner only) |
-
-### Prefix Commands
-
-| Command | Description |
-|---------|-------------|
-| `p` | Place a specified track at the end of the queue and start playing |
-| `n` | Place a specified track next in the queue and start playing |
-| `s` | Skip the current track |
-| `q` | View the current queue |
+| `/playlist` | Play a library playlist |
+| `@<bot-name> sync` | Sync application commands (owner only) |
 
 ---
 
@@ -107,7 +98,6 @@ Then run the container with the environment variables described in the Configura
 | `DISCORD_OWNER_ID` | Your Discord user ID | Yes |
 | `DISCORD_TEST_GUILD` | Guiold ID for testing during development. If set commands will be synced directly to this guild as well as globally. This means the commands will propagate immediately but will also be duplicated. | No |
 | `BOT_STATUS` | Custom status message for the bot | No |
-| `BOT_PREFIX` | Command prefix for the bot. If unset, prefix commands can still be used with an @mention. An empty string will cause all messages to be interpreted as commands. | No |
 | `BOT_SEARCH_SUGGESTION_COUNT` | Number of items to display in the autocomplete menu. Defaults to 5. | No |
 
 ### Supported Subsonic Servers

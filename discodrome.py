@@ -22,15 +22,7 @@ class DiscodromeClient(commands.Bot):
     def __init__(self, test_guild: int=None) -> None:
         self.test_guild = test_guild
 
-        if env.BOT_PREFIX != None:
-            if len(env.BOT_PREFIX) > 0:
-                logger.info(f'Command prefix is {env.BOT_PREFIX}')
-            else:
-                logger.info(f'Command prefix is an empty string. ALL MESSAGES WILL BE INTERPRETED AS COMMANDS.')
-        else:
-            logger.info(f'Command prefix not set.')
-        prefix = commands.when_mentioned if env.BOT_PREFIX == None else commands.when_mentioned_or(env.BOT_PREFIX)
-        super().__init__(command_prefix=prefix, intents=discord.Intents.all())
+        super().__init__(command_prefix=commands.when_mentioned, intents=discord.Intents.all())
 
     async def load_extensions(self) -> None:
         ''' Auto-loads all extensions present within the `./extensions` directory. '''
@@ -69,8 +61,6 @@ class DiscodromeClient(commands.Bot):
             logger.info("Subsonic API is online.")
         else:
             logger.error("Subsonic API is unreachable.")
-
-        await self.sync_command_tree()
 
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGTERM, lambda: asyncio.ensure_future(self._on_sigterm()))

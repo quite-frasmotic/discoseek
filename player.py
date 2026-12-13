@@ -8,9 +8,12 @@ import logging
 
 import loudness
 import slsk
+from swappable_source import FRAME_S, SwappableSource
 from subsonic import Song, APIError, get_random_songs, get_similar_songs, stream
 
 logger = logging.getLogger(__name__)
+
+STREAM_STALL_S = 20  # a song streamed from Soulseek ends when its download makes no progress for this long
 
 class Player():
     ''' Class that represents an audio player '''
@@ -114,12 +117,12 @@ class Player():
                            "options": f"-filter:a {loudness.stream_filter()}"}
         try:
             if slsk.is_local(song):
-                # fetched from Soulseek/YouTube: play the cached file
-                if not song.path.exists():
+                # fetched from Soulseek/YouTube: play the cached file, or the download in progress
+                audio_src = await self._local_source(song)
+                if audio_src is None:
                     await self._send("Error", f"**{song.title}** is no longer in the cache and was skipped.")
                     await self.play_audio_queue(voice_client)
                     return
-                audio_src = discord.FFmpegOpusAudio(str(song.path), options=f"-vn -filter:a {loudness.file_filter(song.loudness)}")
             else:
                 stream_url = await stream(song.song_id)
                 if not stream_url:
@@ -176,6 +179,8 @@ class Player():
 
                 voice_client.play(audio_src, after=lambda e: loop.create_task(playback_finished(e)))
                 logger.info(f"Started playing: {song.title} by {song.artist}")
+                if slsk.is_local(song):
+                    loop.create_task(self._continue_from_finished_file(song, audio_src, voice_client))
                 return  # Success, exit the function
             except discord.ClientException as e:
                 logger.error(f"Discord client exception while playing audio (attempt {attempt+1}): {e}")
@@ -189,6 +194,40 @@ class Player():
                 await self._send("Error", "An error occurred while playing the audio. Please try again.")
                 return
 
+
+    @staticmethod
+    async def _local_source(song: slsk.LocalSong) -> SwappableSource | None:
+        ''' The cached file of a fetched song; while it is still streamed, the download in progress, read as it
+        grows and normalised in a single pass. None when the file is gone from the cache. '''
+        stream = getattr(song, "stream", None)
+        if song.path is None and stream is not None and stream.exists():
+            return SwappableSource(discord.FFmpegOpusAudio(
+                str(stream), before_options=f"-follow 1 -rw_timeout {STREAM_STALL_S * 1_000_000}",
+                options=f"-vn -filter:a {loudness.stream_filter()}"))
+        if song.path is None:
+            await slsk.settled(song)  # the download is about to finish
+        if song.path is None or not song.path.exists():
+            return None
+        return SwappableSource(discord.FFmpegOpusAudio(str(song.path), options=f"-vn -filter:a {loudness.file_filter(song.loudness)}"))
+
+    async def _continue_from_finished_file(self, song: slsk.LocalSong, source: SwappableSource,
+                                           voice_client: discord.VoiceClient) -> None:
+        ''' A song that started before it was downloaded or measured continues from its file, with its
+        measured loudness, once both are ready '''
+        if getattr(song, "ready", None) is None or song.ready.done():
+            return  # it is already playing from the finished file
+        try:
+            downloaded = await slsk.settled(song)
+        except Exception as e:
+            logger.error(f"Finishing {song.title} failed: {e}")
+            downloaded = False
+        if not downloaded or voice_client.source is not source:
+            return  # the download failed (the stream has ended), or the song is over
+        start = source.frames
+        finished_file = discord.FFmpegOpusAudio(str(song.path), before_options=f"-ss {start * FRAME_S:.2f}",
+                                                options=f"-vn -filter:a {loudness.file_filter(song.loudness)}")
+        await asyncio.to_thread(source.swap, finished_file, start)
+        logger.debug(f"{song.title} continues from its finished file at {start * FRAME_S:.1f}s")
 
     async def handle_autoplay(self, prev_song_id: str=None) -> bool:
         ''' Handles populating the queue when autoplay is enabled '''

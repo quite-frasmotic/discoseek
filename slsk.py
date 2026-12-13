@@ -11,6 +11,8 @@ Settings (all optional; see sockseek_api.py for the connection settings):
     SLSK_CACHE_DIR (default cache/songs), SLSK_CACHE_MAX_MB (default 500),
     SLSK_TIMEOUT_S (default 150, one song), PLAYLIST_MAX_SONGS (default 100),
     PLAYLIST_IDLE_TIMEOUT_S (default 300, a playlist is abandoned when no song finishes for this long),
+    ARTWORK_TIMEOUT_S (default 3, the online artwork lookup of one song),
+    SOCKSEEK_STREAM (default 0; 1 = experimental: a song starts playing while it downloads from Soulseek),
     SPOTAPI (default 1) and SPOTAPI_CONCURRENCY (default 3), see spotify.py,
     DEEZER_API (artwork lookup, default https://api.deezer.com)
 '''
@@ -41,7 +43,9 @@ CACHE_MAX_BYTES = int(float(os.getenv("SLSK_CACHE_MAX_MB", "500")) * 1_000_000)
 SLSK_TIMEOUT = int(os.getenv("SLSK_TIMEOUT_S") or 150)
 PLAYLIST_MAX_SONGS = int(os.getenv("PLAYLIST_MAX_SONGS") or 100)
 PLAYLIST_IDLE_TIMEOUT = int(os.getenv("PLAYLIST_IDLE_TIMEOUT_S") or 300)
-AUDIO_EXT = {".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav", ".aac", ".wma", ".webm"}
+AUDIO_EXT = sockseek_api.AUDIO_EXT
+ARTWORK_TIMEOUT = float(os.getenv("ARTWORK_TIMEOUT_S") or 3)
+STREAMING = os.getenv("SOCKSEEK_STREAM", "0").strip().lower() in ("1", "true", "yes", "on")
 SOURCE_LABEL = {"soulseek": "Soulseek", "youtube": "YouTube"}
 DEEZER_API = os.getenv("DEEZER_API", "https://api.deezer.com").rstrip("/")  # artwork lookup, no key needed
 
@@ -53,21 +57,40 @@ def clean_query(text: str) -> str:
 
 
 class LocalSong(Song):
-    ''' A song that was fetched from Soulseek or YouTube and lives in the local cache '''
-    def __init__(self, key: str, query: str, path: Path, source: str, info: dict,
+    ''' A song that was fetched from Soulseek or YouTube and lives in the local cache.
+    While it is streamed, path is None and stream is the file being downloaded; ready is a task that finishes
+    (True, or False when the download failed) once the file is in the cache and its loudness is measured. '''
+    def __init__(self, key: str, query: str, path: Path | None, source: str, info: dict,
                  measured: dict | None = None, cached: bool = False, cover_file: str | None = None) -> None:
-        label = SOURCE_LABEL.get(source, "Cache")
-        super().__init__({"id": f"local:{key}", "title": info.get("title") or query,
+        self.key = key
+        self.query = query  # the search string, to fetch the file again when it was evicted from the cache
+        self.source = source
+        self.path = path
+        self.cover_file = cover_file
+        self.loudness = measured
+        self.stream: Path | None = None
+        self.ready: asyncio.Task | None = None
+        self._cached = cached
+        self._describe(info)
+
+    def _describe(self, info: dict) -> None:
+        label = SOURCE_LABEL.get(self.source, "Cache")
+        super().__init__({"id": f"local:{self.key}", "title": info.get("title") or self.query,
                           "artist": info.get("artist") or label, "album": info.get("album") or label,
                           "duration": info.get("duration", 0), "suffix": info.get("codec", ""),
                           "bitRate": info.get("bitRate", 0), "bitDepth": info.get("bitDepth", 0),
                           "samplingRate": info.get("samplingRate", 0), "channelCount": info.get("channelCount", 0)})
+        self._origin = label + (", cached" if self._cached else "")
+
+    def complete(self, path: Path, info: dict, cover_file: str | None) -> None:
+        ''' The download of a streamed song finished '''
         self.path = path
-        self.source = source
-        self.query = query  # the search string, to fetch the file again when it was evicted from the cache
         self.cover_file = cover_file
-        self.loudness = measured
-        self._origin = label + (", cached" if cached else "")
+        self._describe(info)
+
+    def __getstate__(self) -> dict:
+        ''' Queues are saved to disk; the download in progress is not '''
+        return {**self.__dict__, "stream": None, "ready": None}
 
     @property
     def quality(self) -> str:
@@ -217,12 +240,21 @@ async def _online_cover(query: str, info: dict, dest: Path) -> bool:
 
 async def _fetch_cover(query: str, path: Path, info: dict) -> None:
     dest = path.with_suffix(".jpg")
-    if not await _extract_cover(path, dest):
-        await _online_cover(query, info, dest)
+    if await _extract_cover(path, dest):
+        return
+    try:
+        await asyncio.wait_for(_online_cover(query, info, dest), ARTWORK_TIMEOUT)
+    except asyncio.TimeoutError:
+        logger.info("artwork lookup for %r took longer than %gs", query, ARTWORK_TIMEOUT)
+
+
+def _cover_of(path: Path) -> str | None:
+    cover = path.with_suffix(".jpg")
+    return str(cover) if cover.exists() else None
 
 
 # ---- links ---------------------------------------------------------------------------------
-INPUT_TYPES = {"spotify": "Spotify", "youtube": "YouTube"}  # querytype -> sockseek input type
+INPUT_TYPES = {"spotify": "Spotify", "youtube": "YouTube"}  # link kind -> sockseek input type
 
 
 def check_link(text: str, kind: str) -> tuple[bool, bool]:
@@ -245,69 +277,170 @@ def check_link(text: str, kind: str) -> tuple[bool, bool]:
     return False, False
 
 
+def link_kind(text: str) -> str | None:
+    ''' "spotify" or "youtube" for such a link, or None when the text is not one '''
+    return next((kind for kind in INPUT_TYPES if check_link(text, kind)[0]), None)
+
+
+def is_playlist_link(text: str) -> bool:
+    ''' Whether the text is a Spotify/YouTube link to a playlist or album '''
+    kind = link_kind(text)
+    return kind is not None and check_link(text, kind)[1]
+
+
 # ---- fetching ------------------------------------------------------------------------------
 _inflight: dict[str, asyncio.Task] = {}
 
 
 async def _ingest(key: str, query: str, result: sockseek_api.Result) -> Path:
-    ''' Copies a downloaded file into the cache, with its loudness measurement, artwork and source '''
+    ''' Copies a downloaded file into the cache, with its artwork and source '''
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     dest = CACHE_DIR / f"{key}{result.path.suffix.lower()}"
     tmp = dest.with_name(dest.name + ".part")
     await asyncio.to_thread(shutil.copyfile, result.path, tmp)
     tmp.replace(dest)
     result.path.unlink(missing_ok=True)
-    measured = await loudness.measure(dest) if loudness.ENABLED else None
     await _fetch_cover(query, dest, await _probe(dest))
-    _meta_path(key).write_text(json.dumps({"source": result.source, "query": query, "loudness": measured}))
+    _meta_path(key).write_text(json.dumps({"source": result.source, "query": query, "loudness": None}))
     return dest
 
 
-async def _download(key: str, query: str, input_type: str) -> Path | None:
-    async with sockseek_api.session(query, input_type, 1, timeout=SLSK_TIMEOUT, idle_timeout=SLSK_TIMEOUT) as songs:
+# ---- loudness ------------------------------------------------------------------------------
+_measuring: dict[str, asyncio.Task] = {}
+
+
+async def _measure(key: str, path: Path) -> dict | None:
+    ''' The loudness of a cached file; simultaneous requests for one file share one measurement '''
+    task = _measuring.get(key)
+    if task is None:
+        task = asyncio.create_task(_measure_and_store(key, path))
+        _measuring[key] = task
+        task.add_done_callback(lambda _t: _measuring.pop(key, None))
+    return await asyncio.shield(task)
+
+
+async def _measure_and_store(key: str, path: Path) -> dict | None:
+    measured = await loudness.measure(path)
+    if measured is not None:
+        meta = _read_meta(key)
+        meta["loudness"] = measured
+        _meta_path(key).write_text(json.dumps(meta))
+    return measured
+
+
+async def _finalize(song: LocalSong, download: asyncio.Task | None) -> bool:
+    ''' Waits for a streamed song's download, then measures the loudness of a new file.
+    False when the download failed. '''
+    if download is not None:
+        try:
+            path = await asyncio.shield(download)
+        except Exception as e:
+            logger.error("downloading %r failed: %s", song.query, e)
+            path = None
+        if path is None:
+            return False
+        _evict(keep=path)
+        song.complete(path, await _probe(path), _cover_of(path))
+    if loudness.ENABLED and song.loudness is None:
+        song.loudness = await _measure(song.key, song.path)
+    return True
+
+
+async def settled(song: LocalSong) -> bool:
+    ''' Waits until a fetched song is in the cache and measured; False when its download failed '''
+    ready = getattr(song, "ready", None)  # songs from queues saved by older versions have none
+    return True if ready is None else await asyncio.shield(ready)
+
+
+# ---- fetching ------------------------------------------------------------------------------
+_inflight: dict[str, asyncio.Task] = {}
+
+
+async def _cached_song(key: str, query: str, path: Path, cached: bool) -> LocalSong:
+    ''' A song for a file in the cache; a file that is not measured yet is measured in the background '''
+    meta = _read_meta(key)
+    song = LocalSong(key, query, path, meta.get("source", "cache"), await _probe(path), meta.get("loudness"),
+                     cached, _cover_of(path))
+    if loudness.ENABLED and song.loudness is None:
+        song.ready = asyncio.create_task(_finalize(song, None))
+    return song
+
+
+async def _download(key: str, query: str, input_type: str, stream_to: asyncio.Future | None) -> Path | None:
+    async with sockseek_api.session(query, input_type, 1, timeout=SLSK_TIMEOUT, idle_timeout=SLSK_TIMEOUT,
+                                    stream_to=stream_to) as songs:
         async for result in songs:
             return await _ingest(key, query, result)
     logger.info("nothing found for %r", query)
     return None
 
 
-def _song(key: str, query: str, path: Path, meta: dict, info: dict, cached: bool) -> LocalSong:
-    cover = path.with_suffix(".jpg")
-    return LocalSong(key, query, path, meta.get("source", "cache"), info, meta.get("loudness"), cached,
-                     str(cover) if cover.exists() else None)
+def _start_download(key: str, query: str, input_type: str) -> tuple[asyncio.Task, asyncio.Future | None]:
+    ''' The download of a song, shared by identical simultaneous requests, and the future of its stream
+    (None unless streaming is on and this request started the download) '''
+    task = _inflight.get(key)
+    if task is not None:
+        return task, None
+    stream_to = asyncio.get_running_loop().create_future() if STREAMING else None
+    task = asyncio.create_task(_download(key, query, input_type, stream_to))
+    _inflight[key] = task
+    task.add_done_callback(lambda _t: _inflight.pop(key, None))
+    return task, stream_to
 
 
-async def fetch_song(query: str, input_type: str = "String") -> LocalSong | None:
-    ''' Returns one song as a local file (cache, Soulseek, then YouTube), or None if nothing was found.
-    input_type is "String" (a search string) or "Spotify"/"YouTube" (a link; a playlist link gives its first song).
-    Raises SockseekError when the daemon cannot be used (or a Spotify link cannot be read). '''
+async def _downloaded_song(key: str, query: str, input_type: str) -> LocalSong | None:
+    ''' Downloads a song; with streaming on, returns it as soon as it can be played while it downloads '''
+    task, stream_to = _start_download(key, query, input_type)
+    if stream_to is not None:
+        await asyncio.wait({task, stream_to}, return_when=asyncio.FIRST_COMPLETED)
+        if not task.done():
+            song = LocalSong(key, query, None, "soulseek", {})
+            song.stream = stream_to.result()
+            song.ready = asyncio.create_task(_finalize(song, task))
+            return song
+    path = await asyncio.shield(task)
+    if path is None:
+        return None
+    _evict(keep=path)
+    return await _cached_song(key, query, path, False)
+
+
+async def _searchable(query: str, input_type: str) -> tuple[str, str]:
+    ''' A Spotify link becomes an "Artist - Title" search string (with SpotAPI); a search string is cleaned '''
     if input_type == "Spotify" and spotify.available():
-        # SpotAPI turns the link into "Artist - Title"; a playlist/album link gives its first track
+        # a playlist/album link gives its first track
         try:
             query = (await spotify.resolve(query, 1))[0]
         except spotify.SpotifyError as e:
             raise SockseekError(f"Spotify: {e}") from e
         input_type = "String"
-    query = clean_query(query) if input_type == "String" else query.strip()
+    return (clean_query(query) if input_type == "String" else query.strip()), input_type
+
+
+async def fetch_song(query: str, input_type: str = "String") -> LocalSong | None:
+    ''' Returns one song (cache, Soulseek, then YouTube), or None if nothing was found.
+    input_type is "String" (a search string) or "Spotify"/"YouTube" (a link; a playlist link gives its first song).
+    Raises SockseekError when the daemon cannot be used (or a Spotify link cannot be read). '''
+    query, input_type = await _searchable(query, input_type)
     if not query:
         return None
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     key = _key(query)
     path = _lookup(key)
-    cached = path is not None
-    if path:
-        os.utime(path)  # most recently used
-    else:
-        task = _inflight.get(key)
-        if task is None:  # identical simultaneous requests share one download
-            task = asyncio.create_task(_download(key, query, input_type))
-            _inflight[key] = task
-            task.add_done_callback(lambda _t, k=key: _inflight.pop(k, None))
-        path = await asyncio.shield(task)
-        if path is None:
-            return None
-        _evict(keep=path)
-    return _song(key, query, path, _read_meta(key), await _probe(path), cached)
+    if path is None:
+        return await _downloaded_song(key, query, input_type)
+    os.utime(path)  # most recently used
+    return await _cached_song(key, query, path, True)
+
+
+async def _ingested_song(origin: str, result: sockseek_api.Result) -> LocalSong:
+    ''' A song of a playlist or album (origin: its link or search string), named after its tags '''
+    key = _key(f"{origin}|{result.name}")
+    info = await _probe(result.path)
+    query = " - ".join(x for x in (info.get("artist"), info.get("title")) if x) or result.path.stem
+    path = await _ingest(key, query, result)
+    _evict(keep=path)
+    return await _cached_song(key, query, path, False)
 
 
 async def _fetch_spotify_playlist(link: str, limit: int) -> AsyncIterator[LocalSong]:
@@ -323,7 +456,9 @@ async def _fetch_spotify_playlist(link: str, limit: int) -> AsyncIterator[LocalS
     async def one(query: str) -> LocalSong | None:
         async with gate:
             try:
-                return await fetch_song(query)
+                song = await fetch_song(query)
+                # a streamed song holds its place until it is downloaded, so at most CONCURRENCY download at once
+                return song if song is not None and await settled(song) else None
             except SockseekError as e:
                 errors.append(e)
             except Exception as e:
@@ -355,16 +490,20 @@ async def fetch_playlist(link: str, input_type: str, limit: int | None = None) -
         async for song in _fetch_spotify_playlist(link, limit):
             yield song
         return
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
     count = 0
     async with sockseek_api.session(link, input_type, limit, timeout=3600, idle_timeout=PLAYLIST_IDLE_TIMEOUT) as songs:
         async for result in songs:
-            key = _key(f"{link}|{result.name}")
-            info = await _probe(result.path)
-            query = " - ".join(x for x in (info.get("artist"), info.get("title")) if x) or result.path.stem
-            path = await _ingest(key, query, result)
-            _evict(keep=path)
-            yield _song(key, query, path, _read_meta(key), await _probe(path), False)
+            yield await _ingested_song(link, result)
             count += 1
             if count >= limit:
                 break
+
+
+async def fetch_album(terms: str) -> AsyncIterator[LocalSong]:
+    ''' Yields the songs of the Soulseek album best matching the search terms as they finish downloading
+    (sockseek picks one folder). Raises SockseekError when the daemon cannot be used. '''
+    query = clean_query(terms)
+    async with sockseek_api.session(query, "String", 1, mode="Album", timeout=3600,
+                                    idle_timeout=PLAYLIST_IDLE_TIMEOUT) as songs:
+        async for result in songs:
+            yield await _ingested_song(f"album|{query}", result)

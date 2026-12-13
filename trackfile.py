@@ -77,7 +77,8 @@ async def _local_file(song) -> tuple[Path | None, bool]:
     ''' (file, is_temporary). Fetched songs come from the cache (fetched again if evicted),
     library songs are downloaded from the Subsonic server '''
     if slsk.is_local(song):
-        if not song.path.exists():
+        await slsk.settled(song)  # a streamed song is still downloading
+        if song.path is None or not song.path.exists():
             again = await slsk.fetch_song(song.query)
             if again is None:
                 return None, False

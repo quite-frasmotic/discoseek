@@ -1,9 +1,10 @@
-from typing import List
+from typing import AsyncIterator, List
 
 import discord
 import logging
 import asyncio
 import contextlib
+import re
 from discord import app_commands, Interaction
 from discord.ext import commands
 
@@ -14,12 +15,20 @@ import slsk
 import subsonic
 import trackfile
 import ui
-from pagination import ListPaginator
 
 from discodrome import DiscodromeClient
 from util import env
 
 logger = logging.getLogger(__name__)
+
+ALBUM_TERMS = re.compile(r"\b(?:full\s+)?album\b", re.IGNORECASE)
+
+
+def album_search_terms(query: str) -> str | None:
+    ''' The query without "album" / "full album" when it asks for a whole album, otherwise None '''
+    if not ALBUM_TERMS.search(query):
+        return None
+    return " ".join(ALBUM_TERMS.sub(" ", query).split()) or None
 
 class MusicCog(commands.Cog):
     ''' A Cog containing music playback commands '''
@@ -77,192 +86,26 @@ class MusicCog(commands.Cog):
 
 
 
-    @commands.command(name="p")
-    async def play_prefix(self, ctx: commands.Context, *, query: str):
-        ''' Play a track matching the given query '''
-
-        if ctx.author.voice is None:
-            await ctx.send("You are not connected to a voice channel.")
-            return
-
-        player = data.guild_data(ctx.guild.id).player
-
-        result = (await subsonic.search(query, artist_count=0, album_count=0, song_count=1))
-
-        if not result.succeeded:
-            await ctx.send(f"An error has occurred while searching for **{query}**. Code: {result.error_code}.")
-            return
-
-        songs = result.songs
-
-        if len(songs) == 0:
-            await ctx.send(f"No track found for **{query}**.")
-            return
-
-        voice_client = discord.utils.get(self.bot.voice_clients, guild=ctx.guild)
-        if voice_client is None:
-            try:
-                voice_client = await ctx.author.voice.channel.connect(timeout=10.0, reconnect=True)
-            except Exception as e:
-                await ctx.send(f"Failed to connect to voice channel: {e}")
-                return
-
-        player.channel = ctx.channel
-        player.queue.append(songs[0])
-        await ctx.send(f"Queued **{songs[0].title}** by {songs[0].artist}")
-        await player.play_audio_queue(voice_client)
-
-
-    
-    @commands.command(name="n")
-    async def play_next_prefix(self, ctx: commands.Context, *, query: str):
-        ''' Search for a track and place it next in the queue - prefix version '''
-        # This is a heinous duplication of efforts made above.
-        # TODO: Please refactor.
-
-        if ctx.author.voice is None:
-            await ctx.send("You are not connected to a voice channel.")
-            return
-
-        player = data.guild_data(ctx.guild.id).player
-
-        result = (await subsonic.search(query, artist_count=0, album_count=0, song_count=1))
-
-        if not result.succeeded:
-            await ctx.send(f"An error has occurred while searching for **{query}**. Code: {result.error_code}.")
-            return
-
-        songs = result.songs
-
-        if len(songs) == 0:
-            await ctx.send(f"No track found for **{query}**.")
-            return
-
-        voice_client = discord.utils.get(self.bot.voice_clients, guild=ctx.guild)
-        if voice_client is None:
-            try:
-                voice_client = await ctx.author.voice.channel.connect(timeout=10.0, reconnect=True)
-            except Exception as e:
-                await ctx.send(f"Failed to connect to voice channel: {e}")
-                return
-
-        player.channel = ctx.channel
-        player.queue.insert(0, songs[0])
-        await ctx.send(f"Queued **{songs[0].title}** by {songs[0].artist}")
-        await player.play_audio_queue(voice_client)
-
-
-
-    @commands.command(name="s")
-    async def skip_prefix(self, ctx: commands.Context):
-        ''' Skip the current track - prefix version '''
-
-        voice_client = discord.utils.get(self.bot.voice_clients, guild=ctx.guild)
-
-        if voice_client is None:
-            await ctx.send("I am not connected to a voice channel.")
-            return
-
-        if not (voice_client.is_playing() or voice_client.is_paused()):
-            await ctx.send("I am not currently playing anything.")
-            return
-
-        player = data.guild_data(ctx.guild.id).player
-        player.channel = ctx.channel
-        await player.skip_track(voice_client)
-        await ctx.send(f"Track skipped - now playing **{player.current_song.title}** by {player.current_song.artist}")
-
-
-    
-    @commands.command(name="q")
-    async def queue_prefix(self, ctx: commands.Context):
-        ''' View the current queue - prefix version '''
-
-        queue = data.guild_data(ctx.guild.id).player.queue
-
-        output = ""
-
-        if data.guild_data(ctx.guild.id).player.current_song is not None:
-            song = data.guild_data(ctx.guild.id).player.current_song
-            output += f"**Now Playing:**\n{song.title} - *{song.artist}*\n{song.album} ({song.duration_printable})\n\n"
-
-        for i, song in enumerate(queue):
-            strtoadd = f"{i+1}. **{song.title}** - *{song.artist}*\n{song.album} ({song.duration_printable})\n\n"
-            if len(output+strtoadd) < 1990:
-                output += strtoadd
-            else:
-                remaining = len(queue) - i
-                output += f"**And {remaining} more...**"
-                break
-
-        if output == "":
-            output = "Queue is empty!"
-
-        await ctx.send(output)
-
-
-
-    async def play_querytype_autocomplete(
-        self,
-        interaction: Interaction,
-        current: str,
-    ) -> List[str]:
-        options =  [
-            "track",
-            "album",
-            "playlist",
-            "soulseek",
-            "spotify",
-            "youtube"
-        ]
-        return [
-            app_commands.Choice(name=option.capitalize(), value=option)
-            for option in options if current.lower() in option.lower()
-        ]
-
-    async def next_querytype_autocomplete(
-        self,
-        interaction: Interaction,
-        current: str,
-    ) -> List[str]:
-        options = ["track", "soulseek", "spotify", "youtube"]
-        return [
-            app_commands.Choice(name=option.capitalize(), value=option)
-            for option in options if current.lower() in option.lower()
-        ]
-    
     async def play_query_autocomplete(
         self,
         interaction: Interaction,
         current: str,
     ) -> List[str]:
-        choices = []
-        if 'querytype' not in interaction.namespace or interaction.namespace['querytype'] == "track":
-            if current == "":
-                songs = await subsonic.get_random_songs(size=env.BOT_SEARCH_SUGGESTION_COUNT)
-            else:
-                songs = (await subsonic.search(current, artist_count=0, album_count=0, song_count=env.BOT_SEARCH_SUGGESTION_COUNT)).songs
-            choices = [
-                app_commands.Choice(name=f"{song.artist} - {song.title}", value=f"{song.artist} {song.title}")
-                for song in songs
-            ]
-        elif interaction.namespace['querytype'] == "album":
-            if current == "":
-                albums = await subsonic.list_albums("random", size=env.BOT_SEARCH_SUGGESTION_COUNT)
-            else:
-                albums = (await subsonic.search(current, artist_count=0, album_count=env.BOT_SEARCH_SUGGESTION_COUNT, song_count=0)).albums
-            choices = [
-                app_commands.Choice(name=f"{album.artist} - {album.name}", value=f"{album.artist} {album.name}")
+        album_terms = album_search_terms(current)
+        if album_terms is not None:
+            albums = (await subsonic.search(album_terms, artist_count=0, album_count=env.BOT_SEARCH_SUGGESTION_COUNT, song_count=0)).albums
+            return [
+                app_commands.Choice(name=f"{album.artist} - {album.name} (album)", value=f"{album.artist} {album.name} album")
                 for album in albums
             ]
-        elif interaction.namespace['querytype'] == "playlist":
-            playlists = await subsonic.get_user_playlists()
-            choices = [
-                app_commands.Choice(name=playlist["name"], value=playlist["name"])
-                for playlist in playlists if current.lower() in playlist["name"].lower()
-            ]
-            del choices[env.BOT_SEARCH_SUGGESTION_COUNT:]
-        return choices
+        if current == "":
+            songs = await subsonic.get_random_songs(size=env.BOT_SEARCH_SUGGESTION_COUNT)
+        else:
+            songs = (await subsonic.search(current, artist_count=0, album_count=0, song_count=env.BOT_SEARCH_SUGGESTION_COUNT)).songs
+        return [
+            app_commands.Choice(name=f"{song.artist} - {song.title}", value=f"{song.artist} {song.title}")
+            for song in songs
+        ]
 
     async def external_song(self, interaction: Interaction, query: str, input_type: str="String"):
         ''' Fetches a search string, or a Spotify/YouTube link, through sockseek (Soulseek, then YouTube).
@@ -284,32 +127,62 @@ class MusicCog(commands.Cog):
             await ui.ErrMsg.msg(interaction, f"Nothing found on Soulseek or YouTube for **{query}**.")
         return song
 
-    async def find_track(self, interaction: Interaction, query: str, querytype: str=None):
+    async def find_track(self, interaction: Interaction, query: str):
         ''' Finds one track: a Spotify/YouTube link goes to sockseek; otherwise the Subsonic library is searched,
         and when it has no match the query is searched on Soulseek/YouTube as one string.
         Returns a Song or slsk.LocalSong, or None after telling the user why there is none '''
-        if querytype in slsk.INPUT_TYPES:
-            if not slsk.check_link(query, querytype)[0]:
-                await ui.ErrMsg.msg(interaction, f"Enter a valid {querytype.capitalize()} link.")
-                return None
-            return await self.external_song(interaction, query.strip(), slsk.INPUT_TYPES[querytype])
-        if querytype != "soulseek":
-            songs = (await subsonic.search(query, artist_count=0, album_count=0, song_count=1)).songs
-            if songs == "Error":
-                await ui.ErrMsg.msg(interaction, f"An api error has occurred and has been logged to console. Please contact an administrator.")
-                return None
-            if len(songs) > 0:
-                return songs[0]
-        if not (slsk.enabled() or querytype == "soulseek"):
+        link_kind = slsk.link_kind(query)
+        if link_kind:
+            return await self.external_song(interaction, query.strip(), slsk.INPUT_TYPES[link_kind])
+        songs = (await subsonic.search(query, artist_count=0, album_count=0, song_count=1)).songs
+        if songs == "Error":
+            await ui.ErrMsg.msg(interaction, "An api error has occurred and has been logged to console. Please contact an administrator.")
+            return None
+        if len(songs) > 0:
+            return songs[0]
+        if not slsk.enabled():
             await ui.ErrMsg.msg(interaction, f"No track found for **{query}**.")
             return None
         return await self.external_song(interaction, query)
 
-    async def playlist_worker(self, player, voice_client, link: str, input_type: str) -> None:
-        ''' Adds the songs of a Spotify/YouTube playlist to the queue as they finish downloading '''
+    async def queue_album(self, interaction: Interaction, player, voice_client, album_terms: str) -> None:
+        ''' Queues the library album best matching the terms; when the library has none, the album is
+        downloaded from Soulseek and its songs are added as they finish '''
+        try:
+            response = await subsonic.search(album_terms, artist_count=0, album_count=1, song_count=0)
+        except subsonic.APIError as e:
+            logger.error(f"An API error has occurred while searching for an album, code {e.code}: {e.message}")
+            await ui.ErrMsg.msg(interaction, "An API error has occurred and has been logged to console. Please contact an administrator.")
+            return
+        if len(response.albums) == 0:
+            if not slsk.enabled():
+                await ui.ErrMsg.msg(interaction, f"No album found for **{album_terms}**.")
+                return
+            await self.start_download(interaction, player, voice_client, slsk.fetch_album(album_terms),
+                                      f"an album: {album_terms}")
+            return
+        album = await subsonic.get_album(response.albums[0].id)
+        player.queue.extend(album.songs)
+        await ui.SysMsg.added_album_to_queue(interaction, album)
+        await player.play_audio_queue(voice_client)
+
+    async def queue_library_playlist(self, interaction: Interaction, player, name: str) -> bool:
+        ''' Adds the songs of the library playlist with this name to the queue; False after telling the user why not '''
+        playlists = await subsonic.get_user_playlists()
+        playlist_id = next((p["id"] for p in playlists or [] if p["name"] == name), None)
+        playlist = await subsonic.get_playlist(playlist_id) if playlist_id else None
+        if playlist is None:
+            await ui.ErrMsg.msg(interaction, f"No playlist found for **{name}**.")
+            return False
+        player.queue.extend(playlist.songs)
+        await ui.SysMsg.added_playlist_to_queue(interaction, playlist)
+        return True
+
+    async def download_worker(self, player, voice_client, songs_to_add: AsyncIterator, what: str) -> None:
+        ''' Adds the songs of a playlist or album to the queue as they finish downloading '''
         added = 0
         try:
-            async with contextlib.aclosing(slsk.fetch_playlist(link, input_type)) as songs:
+            async with contextlib.aclosing(songs_to_add) as songs:
                 async for song in songs:
                     if not voice_client.is_connected():
                         break
@@ -319,129 +192,74 @@ class MusicCog(commands.Cog):
         except asyncio.CancelledError:
             raise
         except slsk.SockseekError as e:
-            logger.error(f"Adding playlist {link} failed: {e}")
+            logger.error(f"Adding {what} failed: {e}")
             if added == 0:
                 await player._send("Error", f"sockseek failed: {e}")
         except Exception as e:
-            logger.error(f"Adding playlist {link} failed: {e}")
+            logger.error(f"Adding {what} failed: {e}")
         finally:
             player.playlist_task = None
         if added == 0 and voice_client.is_connected():
-            await player._send("Playlist", "None of the songs of the playlist could be downloaded.")
+            await player._send("Download", f"Nothing could be downloaded for {what}.")
 
-    async def start_playlist(self, interaction: Interaction, player, voice_client, link: str, querytype: str) -> None:
-        ''' Starts adding a playlist in the background; only one message is sent, when it starts '''
+    async def start_download(self, interaction: Interaction, player, voice_client, songs: AsyncIterator, what: str) -> None:
+        ''' Starts adding the songs of a playlist or album in the background; one message is sent, when it starts '''
         if not slsk.enabled():
             await ui.ErrMsg.msg(interaction, "Soulseek is not configured (SOCKSEEK_URL is not set).")
             return
         if player.playlist_task is not None and not player.playlist_task.done():
-            await ui.ErrMsg.msg(interaction, "A playlist is still being added. Use /clear to stop it.")
+            await ui.ErrMsg.msg(interaction, "A playlist or album is still being added. Use /clear to stop it.")
             return
-        await ui.SysMsg.msg(interaction, f"{interaction.user.display_name} started adding a playlist",
-                            f"Songs are added to the queue as they finish downloading (up to {slsk.PLAYLIST_MAX_SONGS}).\n{link}")
-        player.playlist_task = asyncio.create_task(
-            self.playlist_worker(player, voice_client, link.strip(), slsk.INPUT_TYPES[querytype]))
+        await ui.SysMsg.msg(interaction, f"{interaction.user.display_name} started adding {what}",
+                            "Songs are added to the queue as they finish downloading.")
+        player.playlist_task = asyncio.create_task(self.download_worker(player, voice_client, songs, what))
 
-    @app_commands.command(name="play", description="Plays a specified track, album or playlist")
-    @app_commands.describe(querytype="Whether what you're searching is a track, album or playlist; soulseek, spotify and youtube use sockseek", query="Enter a search query, or a Spotify/YouTube link; if the library has no match, it is searched on Soulseek/YouTube")
-    @app_commands.autocomplete(querytype=play_querytype_autocomplete)
-    @app_commands.autocomplete(query=play_query_autocomplete)
-    async def play(self, interaction: Interaction, query: str, querytype: str=None) -> None:
-        ''' Play a track matching the given title/artist query '''
+    async def start_playlist(self, interaction: Interaction, player, voice_client, link: str) -> None:
+        ''' Starts adding the songs of a Spotify/YouTube playlist or album link (up to PLAYLIST_MAX_SONGS) '''
+        input_type = slsk.INPUT_TYPES[slsk.link_kind(link)]
+        await self.start_download(interaction, player, voice_client, slsk.fetch_playlist(link.strip(), input_type),
+                                  f"a playlist: {link.strip()}")
 
-        # Check if user is in voice channel
+    async def join_for_playback(self, interaction: Interaction):
+        ''' Defers the reply and connects to the user's voice channel.
+        Returns the guild's player and voice client, or None after telling the user why not '''
         if interaction.user.voice is None:
             await ui.ErrMsg.user_not_in_voice_channel(interaction)
-            return
-
+            return None
         # A Soulseek/YouTube fetch can take over a minute; Discord wants an answer within 3 seconds
         await interaction.response.defer()
-
-        # Get a valid voice channel connection
         voice_client = await self.get_voice_client(interaction, should_connect=True)
-
         if voice_client is None:
-            return
-
-        # Get the guild's player
+            return None
         player = data.guild_data(interaction.guild_id).player
         player.channel = interaction.channel
+        return player, voice_client
 
-        # A Spotify/YouTube playlist link adds up to PLAYLIST_MAX_SONGS songs as they finish downloading
-        if querytype in slsk.INPUT_TYPES:
-            valid, is_playlist = slsk.check_link(query, querytype)
-            if not valid:
-                await ui.ErrMsg.msg(interaction, f"Enter a valid {querytype.capitalize()} link.")
-                return
-            if is_playlist:
-                await self.start_playlist(interaction, player, voice_client, query, querytype)
-                return
+    @app_commands.command(name="play", description="Plays a track, a whole album (say \"album\" in the query) or a Spotify/YouTube link")
+    @app_commands.describe(query="A search query, or a Spotify/YouTube link; add \"album\" or \"full album\" to queue a whole album")
+    @app_commands.autocomplete(query=play_query_autocomplete)
+    async def play(self, interaction: Interaction, query: str) -> None:
+        ''' Plays a track (library, then Soulseek/YouTube), an album when the query asks for one (library, then
+        Soulseek), or a Spotify/YouTube link; playlist and album links add their songs as they finish downloading '''
+        joined = await self.join_for_playback(interaction)
+        if joined is None:
+            return
+        player, voice_client = joined
 
-        # Check if the query is a track or empty (default to track search if empty)
-        if querytype == "track" or querytype == "soulseek" or querytype in slsk.INPUT_TYPES or querytype == None:
+        if slsk.is_playlist_link(query):
+            await self.start_playlist(interaction, player, voice_client, query)
+            return
 
-            song = await self.find_track(interaction, query, querytype)
-            if song is None:
-                return
-            songs = [song]
+        album_terms = album_search_terms(query)
+        if album_terms is not None and not slsk.link_kind(query):
+            await self.queue_album(interaction, player, voice_client, album_terms)
+            return
 
-            # Add the first result to the queue; play_audio_queue below starts it right away when
-            # nothing is playing, otherwise it waits in the queue
-            player.queue.append(songs[0])
-
-            await ui.SysMsg.added_to_queue(interaction, songs[0])
-
-        elif querytype == "album":
-
-            try:
-                response = await subsonic.search(query, artist_count=0, album_count=1, song_count=0)
-            except subsonic.APIError as e:
-                logger.error(f"An API error has occurred while searching for an album, code {e.code}: {e.message}")
-                await ui.ErrMsg.msg(interaction, "An API error has occurred and has been logged to console. Please contact an administrator.")
-                return
-
-            if len(response.albums) == 0:
-                await ui.ErrMsg.msg(interaction, f"No album found for **{query}**.")
-                return
-            
-            album = await subsonic.get_album(response.albums[0].id)
-
-            for song in album.songs:
-                player.queue.append(song)
-            
-            await ui.SysMsg.added_album_to_queue(interaction, album)
-
-        elif querytype == "playlist":
-
-            # Send query to subsonic API and retrieve a list of all playlists
-            playlists = await subsonic.get_user_playlists()
-            if playlists == None:
-                await ui.ErrMsg.msg(interaction, f"No playlists found.")
-                return
-            
-            # Check if the specific playlist exists and get it's contents
-            playlist = None
-            playlist_id = None
-            for playlist in playlists:
-                if playlist["name"] == query:
-                    playlist_id = playlist["id"]
-                    break
-            if playlist_id == None:
-                await ui.ErrMsg.msg(interaction, f"No playlist found for **{query}**.")
-                return
-            else:
-                playlist = await subsonic.get_playlist(playlist_id)
-            if playlist == None:
-                # If we end up here then the following error message doesn't really cover it... It's more likely an error in this code
-                await ui.ErrMsg.msg(interaction, f"No playlist found for **{query}**.")
-                return
-            
-            # Add all songs from the playlist to the queue
-            for song in playlist.songs:
-                player.queue.append(song)
-            
-            await ui.SysMsg.added_playlist_to_queue(interaction, playlist)
-
+        song = await self.find_track(interaction, query)
+        if song is None:
+            return
+        player.queue.append(song)
+        await ui.SysMsg.added_to_queue(interaction, song)
         await player.play_audio_queue(voice_client)
 
     @play.error
@@ -456,28 +274,23 @@ class MusicCog(commands.Cog):
 
 
     @app_commands.command(name="next", description="Searches for a track and places it next in the queue")
-    @app_commands.describe(query="Enter a search query, or a Spotify/YouTube link (a playlist link gives its first song)", querytype="track, or soulseek, spotify or youtube to use sockseek")
-    @app_commands.autocomplete(querytype=next_querytype_autocomplete)
-    async def play_next(self, interaction: Interaction, query: str, querytype: str=None) -> None:
+    @app_commands.describe(query="A search query, or a Spotify/YouTube link (a playlist link gives its first song)")
+    @app_commands.autocomplete(query=play_query_autocomplete)
+    async def play_next(self, interaction: Interaction, query: str) -> None:
         ''' Search for a track and place it next in the queue '''
-        # This is a duplication of efforts made in the normal play function.
-        # TODO: Fix it.
+        joined = await self.join_for_playback(interaction)
+        if joined is None:
+            return
+        player, voice_client = joined
 
-        # A Soulseek/YouTube fetch can take over a minute; Discord wants an answer within 3 seconds
-        await interaction.response.defer()
-
-        voice_client = await self.get_voice_client(interaction, should_connect=True)
-        player = data.guild_data(interaction.guild_id).player
-
-        song = await self.find_track(interaction, query, querytype)
+        song = await self.find_track(interaction, query)
         if song is None:
             return
-        songs = [song]
 
-        player.queue.insert(0,songs[0])
+        player.queue.insert(0, song)
         await player.play_audio_queue(voice_client)
 
-        await ui.SysMsg.added_to_queue(interaction, songs[0])
+        await ui.SysMsg.added_to_queue(interaction, song)
 
 
 
@@ -769,7 +582,7 @@ class MusicCog(commands.Cog):
         # Send query to subsonic API and retrieve a list of all playlists
         playlists = await subsonic.get_user_playlists()
         if playlists == None:
-            await ui.ErrMsg.msg(interaction, f"No playlists found.")
+            await ui.ErrMsg.msg(interaction, "No playlists found.")
             return
 
         # Create a string to store the output
@@ -803,7 +616,7 @@ class MusicCog(commands.Cog):
 
 
 
-    async def list_playlist_query_autocomplete(
+    async def playlist_query_autocomplete(
         self,
         interaction: Interaction,
         current: str,
@@ -816,50 +629,23 @@ class MusicCog(commands.Cog):
         del playlists[env.BOT_SEARCH_SUGGESTION_COUNT:]
         return playlists
 
-    @app_commands.command(name="playlist", description="List tracks in the given playlist")
-    @app_commands.describe(query="Enter the name of a playlist", page="The page to view")
-    @app_commands.autocomplete(query=list_playlist_query_autocomplete)
-    async def list_playlist(self, interaction, query: str=None, page: int=1):
-        if query == None:
-            await ui.ErrMsg.msg(interaction, f"Please provide the name of a playlist.")
+    @app_commands.command(name="playlist", description="Plays a playlist from the library")
+    @app_commands.describe(query="The name of a library playlist")
+    @app_commands.autocomplete(query=playlist_query_autocomplete)
+    async def playlist(self, interaction: Interaction, query: str) -> None:
+        ''' Adds the songs of a library playlist to the queue '''
+        joined = await self.join_for_playback(interaction)
+        if joined is None:
             return
+        player, voice_client = joined
 
-        # Send query to subsonic API and retrieve a list of all playlists
-        playlists = await subsonic.get_user_playlists()
-        if playlists == None:
-            await ui.ErrMsg.msg(interaction, f"No playlists found.")
-            return
+        if await self.queue_library_playlist(interaction, player, query):
+            await player.play_audio_queue(voice_client)
 
-        # Search for a playlist matching the given name
-        found_playlist_id = None
-        for playlist in playlists:
-            if playlist["name"] == query:
-                found_playlist_id = playlist["id"]
-                break
-        if found_playlist_id == None:
-            await ui.ErrMsg.msg(interaction, "No playlist with that name was found.")
-            return
-        
-        found_playlist = await subsonic.get_playlist(found_playlist_id)
-        if len(found_playlist.songs) < 1:
-            await ui.ErrMsg.msg(interaction, "Playlist is empty.")
-            return
-        
-        # Paginate playlists
-        paginated_tracks = ListPaginator(found_playlist.songs, 20)
-        if len(paginated_tracks.pages) < page:
-            await ui.ErrMsg.msg(interaction, "Page does not exist.")
-            return
-        
-        # Assemble output
-        output = f"{found_playlist.song_count} songs - {found_playlist.duration_printable}\n\n"
-        for i, pag_item in enumerate(paginated_tracks.pages[page - 1]):
-            song = pag_item["data"]
-            song_number = pag_item["input_index"] + 1
-            output += f"{song_number}. {song.artist} - **{song.title}** {(song.duration // 60):02d}m {(song.duration % 60):02d}s\n\n"
-        output += f"Page {page} of {paginated_tracks.num_pages}"
-
-        await ui.SysMsg.msg(interaction, "Playlist '"+found_playlist.name+"'", output)
+    @playlist.error
+    async def playlist_error(self, ctx, error):
+        logging.error(f"An error occurred while queueing a playlist: {error}")
+        await ui.ErrMsg.msg(ctx, f"An unknown error has occurred and has been logged to console. Please contact an administrator. {error}")
 
 
 
