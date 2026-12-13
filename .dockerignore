@@ -1,0 +1,10 @@
+.git
+.github
+__pycache__
+.venv
+venv
+cache
+*.pickle
+*.log
+.env
+data.env

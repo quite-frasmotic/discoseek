@@ -15,11 +15,6 @@ class SwappableSource(discord.AudioSource):
         self._closed = False
         self.frames = 0
 
-    @property
-    def position(self) -> float:
-        ''' Seconds played '''
-        return self.frames * FRAME_S
-
     def is_opus(self) -> bool:
         return True
 
@@ -37,8 +32,7 @@ class SwappableSource(discord.AudioSource):
     def swap(self, source: discord.AudioSource, start_frame: int) -> None:
         ''' Continues with `source`, which starts at frame `start_frame` of the song. Blocks while it catches up
         with the playback, so call it in a worker thread; the switch itself happens in the next read. '''
-        while start_frame < self.frames and source.read():
-            start_frame += 1
+        start_frame = self._skip_played(source, start_frame)
         self._next = (source, start_frame)
         if self._closed:
             self._discard_next()
@@ -48,11 +42,15 @@ class SwappableSource(discord.AudioSource):
         self._source.cleanup()
         self._discard_next()
 
+    def _skip_played(self, source: discord.AudioSource, frame: int) -> int:
+        while frame < self.frames and source.read():
+            frame += 1
+        return frame
+
     def _switch(self) -> None:
-        source, at = self._next
+        source, frame = self._next
         self._next = None
-        while at < self.frames and source.read():  # skip what was played while it caught up
-            at += 1
+        self._skip_played(source, frame)
         old, self._source = self._source, source
         old.cleanup()
 

@@ -87,17 +87,57 @@ Then run the container with the environment variables described in the Configura
 
 ### Environment Variables
 
+All settings are read from the environment or from `data.env` (see `data.env.example`).
+
 | Variable | Description | Required |
 |----------|-------------|----------|
 | `SUBSONIC_SERVER` | URL of your Subsonic server (include http/https) | Yes |
 | `SUBSONIC_USER` | Username for your Subsonic server | Yes |
-| `SUBSONIC_PASSWORD` | Password or auth token for your Subsonic server | Yes |
-| `SUBSONIC_AUTH_MODE` | Authentication mode: `plaintext` or `token`. Token auth is highly recommended for security. | Yes |
+| `SUBSONIC_PASSWORD` | Password for your Subsonic server | Yes |
+| `SUBSONIC_AUTH_MODE` | `token` (default, recommended) or `plaintext` | No |
 | `DISCORD_BOT_TOKEN` | Your Discord bot token | Yes |
-| `DISCORD_OWNER_ID` | Your Discord user ID | Yes |
-| `DISCORD_TEST_GUILD` | Guiold ID for testing during development. If set commands will be synced directly to this guild as well as globally. This means the commands will propagate immediately but will also be duplicated. | No |
+| `DISCORD_OWNER_ID` | Your Discord user ID (for owner commands) | Yes |
+| `DISCORD_TEST_GUILD` | Guild ID for testing. `sync` also syncs the commands to this guild, where they update immediately (but appear twice) | No |
 | `BOT_STATUS` | Custom status message for the bot | No |
-| `BOT_SEARCH_SUGGESTION_COUNT` | Number of items to display in the autocomplete menu. Defaults to 5. | No |
+| `BOT_SEARCH_SUGGESTION_COUNT` | Number of items in the autocomplete menu (default 5) | No |
+
+#### Soulseek / YouTube / Spotify (through the sockseek daemon)
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `SOCKSEEK_URL` | URL of the sockseek daemon; setting it turns these features on | |
+| `SOCKSEEK_OUTPUT_DIR` | The shared download directory, as the daemon sees it | `/data/discodrome` |
+| `SOCKSEEK_OUTPUT_MOUNT` | The same directory, as the bot sees it | `/sockseek` |
+| `SOCKSEEK_POLL_S` | How often a job is checked, in seconds | `0.5` |
+| `SOCKSEEK_FAST_SEARCH` | `1`: a song search downloads the first good result instead of waiting for all results | `1` |
+| `SOCKSEEK_STREAM` | Experimental, `1`: a Soulseek song starts playing while it downloads | `0` |
+| `SLSK_CACHE_DIR` | Cache directory of fetched songs | `cache/songs` |
+| `SLSK_CACHE_MAX_MB` | Cache size limit | `500` |
+| `SLSK_TIMEOUT_S` | Time limit for fetching one song | `150` |
+| `PLAYLIST_MAX_SONGS` | Songs added at most from a playlist or album link | `100` |
+| `PLAYLIST_IDLE_TIMEOUT_S` | A playlist is abandoned when no song finishes for this long | `300` |
+| `ARTWORK_TIMEOUT_S` | Time limit for the online artwork lookup of a song | `3` |
+| `DEEZER_API` | Artwork lookup API | `https://api.deezer.com` |
+| `SPOTAPI` | `1`: Spotify links are read with SpotAPI (no Spotify credentials needed); `0`: they are given to sockseek as they are | `1` |
+| `SPOTAPI_CONCURRENCY` | Tracks of a Spotify playlist that are searched at the same time | `3` |
+
+#### Audio
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `NORMALIZE_AUDIO` | EBU R128 loudness normalisation; `0` uses ReplayGain tags only | `1` |
+| `LOUDNORM_I` | Target loudness in LUFS | `-16` |
+| `LOUDNORM_TP` | True peak limit in dBTP | `-1.5` |
+| `LOUDNORM_LRA` | Loudness range | `11` |
+
+#### Downloads (`/download` and the "Download" button)
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `DOWNLOAD_MAX_MB` | Larger files are uploaded to Zipline instead of Discord | `20` |
+| `ZIPLINE_URL` | Your Zipline instance | `https://ephemeral.frasmotic.io` |
+| `ZIPLINE_TOKEN` | Zipline API token (Zipline > Settings > User); without it large files cannot be sent | |
+| `ZIPLINE_EXPIRY` | How long an upload is kept, e.g. `1h`, `1d`, `7d` | `1d` |
 
 ### Supported Subsonic Servers
 
