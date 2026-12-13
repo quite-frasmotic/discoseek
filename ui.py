@@ -1,18 +1,29 @@
 import discord
 import logging
 import asyncio
+import os
 
 from subsonic import Song, Album, Playlist, get_album_art_file
+import slsk
+from trackfile import DownloadView
 
 logger = logging.getLogger(__name__)
 
+
+
+async def song_cover(song: Song) -> str:
+    ''' Cover art file of a song: the artwork found for a Soulseek/YouTube song, else the server's cover '''
+    file = getattr(song, "cover_file", None)
+    if file and os.path.exists(file):
+        return file
+    return await get_album_art_file(song.cover_id)
 
 
 class SysMsg:
     ''' A class for sending system messages '''
 
     @staticmethod
-    async def msg(interaction: discord.Interaction, header: str, message: str=None, thumbnail: str=None, *, ephemeral: bool=False) -> None:
+    async def msg(interaction: discord.Interaction, header: str, message: str=None, thumbnail: str=None, *, ephemeral: bool=False, view: discord.ui.View=None) -> None:
         ''' Generic message function. Creates a message formatted as an embed '''
 
         # Check if interaction is still valid
@@ -43,11 +54,11 @@ class SysMsg:
                 # Check if the interaction response is already done
                 if interaction.response.is_done():
                     # Use followup
-                    await interaction.followup.send(file=file, embed=embed, ephemeral=ephemeral)
+                    await interaction.followup.send(file=file, embed=embed, ephemeral=ephemeral, view=view if view is not None else discord.utils.MISSING)
                     return
                 else:
                     # Use initial response
-                    await interaction.response.send_message(file=file, embed=embed, ephemeral=ephemeral)
+                    await interaction.response.send_message(file=file, embed=embed, ephemeral=ephemeral, view=view if view is not None else discord.utils.MISSING)
                     return
             except discord.NotFound:
                 logger.warning("Attempt %d at sending a system message failed (NotFound)...", attempt+1)
@@ -70,7 +81,7 @@ class SysMsg:
     @staticmethod
     async def now_playing(interaction: discord.Interaction, song: Song) -> None:
         ''' Sends a message containing the currently playing song '''
-        cover_art = await get_album_art_file(song.cover_id)
+        cover_art = await song_cover(song)
         desc = f"**{song.title}** - *{song.artist}*\n{song.album} ({song.duration_printable})"
         await __class__.msg(interaction, "Now Playing:", desc, cover_art)
 
@@ -100,8 +111,9 @@ class SysMsg:
         desc = f"**{song.title}** - *{song.artist}*\n{song.album} ({song.duration_printable})"
         if song.quality:
             desc += f"\n{song.quality}"
-        cover_art = await get_album_art_file(song.cover_id)
-        await __class__.msg(interaction, f"{interaction.user.display_name} added track to queue", desc, cover_art)
+        cover_art = await song_cover(song)
+        await __class__.msg(interaction, f"{interaction.user.display_name} added track to queue", desc, cover_art,
+                            view=DownloadView(song))
 
     @staticmethod
     async def added_album_to_queue(interaction: discord.Interaction, album: Album) -> None:

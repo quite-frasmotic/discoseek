@@ -23,6 +23,7 @@ class Player():
         }
         self._player_loop = None
         self._stopped = False
+        self.playlist_task = None  # asyncio task that adds a Spotify/YouTube playlist to the queue
 
     @property
     def current_song(self) -> Song:
@@ -251,6 +252,10 @@ class Player():
         else:
             logger.debug("Queue is empty.")
             logger.debug("Current song: %s", self.current_song)
+            if getattr(self, "playlist_task", None) is not None and not self.playlist_task.done():
+                # more songs of a playlist are still being downloaded; they start playing when they arrive
+                self.current_song = None
+                return
             if self.current_song is not None:
                 # similar-song autoplay needs a Subsonic id; cached Soulseek/YouTube songs have none
                 prev_song_id = None if slsk.is_local(self.current_song) else self.current_song.song_id

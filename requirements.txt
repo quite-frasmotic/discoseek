@@ -3,3 +3,4 @@ davey==0.1.5
 pynacl
 python-dotenv
 requests
+spotapi>=2.1.3

@@ -725,6 +725,23 @@ async def stream(stream_id: str):
 
 
 
+async def download_song(song_id: str, dest: Path) -> str | None:
+    ''' Downloads the original file of a song (the subsonic "download" call) to dest.
+    Returns the file name the server gave (may be empty), or None when the download failed '''
+    params = _get_auth_params() | {"id": song_id}
+    session = await get_session()
+    async with await session.get(f"{env.SUBSONIC_SERVER}/rest/download", params=params,
+                                 timeout=aiohttp.ClientTimeout(total=300)) as response:
+        if response.status != 200 or response.content_type in ("text/xml", "application/xml", "application/json", "text/json"):
+            logger.error("Failed to download song %s: HTTP %s", song_id, response.status)
+            return None
+        dest.parent.mkdir(exist_ok=True, parents=True)
+        with open(dest, "wb") as f:
+            async for chunk in response.content.iter_chunked(1 << 16):
+                f.write(chunk)
+        return (response.content_disposition.filename if response.content_disposition else None) or ""
+
+
 async def list_albums(
     type: Literal["random", "newest", "frequent", "recent", "starred", "alphabeticalByName", "alphabeticalByArtist"],
     size: int=None,

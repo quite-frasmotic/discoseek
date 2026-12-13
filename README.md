@@ -20,8 +20,8 @@ A Discord music bot that seamlessly streams music from your personal music serve
 
 | Command | Description |
 |---------|-------------|
-| `/play` | Place a specified track, album, or playlist at the end of the queue and start playing |
-| `/next` | Place a specified track next in the queue and start playing |
+| `/play` | Place a specified track, album, or playlist at the end of the queue and start playing. Also takes a Spotify or YouTube link (a playlist link adds up to 100 songs as they finish downloading) |
+| `/next` | Place a specified track next in the queue and start playing (also takes a Spotify or YouTube link) |
 | `/disco` | Play an artist's entire discography |
 | `/queue` | View the current queue |
 | `/clear` | Clear the current queue |
@@ -29,6 +29,7 @@ A Discord music bot that seamlessly streams music from your personal music serve
 | `/skip` | Skip the current track |
 | `/pause` | Pause the current track |
 | `/resume` | Resume the paused track |
+| `/download` | Download the audio file of the current track |
 | `/autoplay` | Toggle autoplay |
 | `/playlists` | List available playlists |
 | `/playlist` | List songs in a playlist |

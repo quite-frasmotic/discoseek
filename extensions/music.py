@@ -3,6 +3,7 @@ from typing import List
 import discord
 import logging
 import asyncio
+import contextlib
 from discord import app_commands, Interaction
 from discord.ext import commands
 
@@ -11,6 +12,7 @@ import data
 import copy
 import slsk
 import subsonic
+import trackfile
 import ui
 from pagination import ListPaginator
 
@@ -209,8 +211,21 @@ class MusicCog(commands.Cog):
             "track",
             "album",
             "playlist",
-            "soulseek"
+            "soulseek",
+            "spotify",
+            "youtube"
         ]
+        return [
+            app_commands.Choice(name=option.capitalize(), value=option)
+            for option in options if current.lower() in option.lower()
+        ]
+
+    async def next_querytype_autocomplete(
+        self,
+        interaction: Interaction,
+        current: str,
+    ) -> List[str]:
+        options = ["track", "soulseek", "spotify", "youtube"]
         return [
             app_commands.Choice(name=option.capitalize(), value=option)
             for option in options if current.lower() in option.lower()
@@ -249,16 +264,20 @@ class MusicCog(commands.Cog):
             del choices[env.BOT_SEARCH_SUGGESTION_COUNT:]
         return choices
 
-    async def external_song(self, interaction: Interaction, query: str):
-        ''' Fetches the search string from Soulseek (then YouTube). Returns a slsk.LocalSong, or None after
-        telling the user why there is none '''
+    async def external_song(self, interaction: Interaction, query: str, input_type: str="String"):
+        ''' Fetches a search string, or a Spotify/YouTube link, through sockseek (Soulseek, then YouTube).
+        Returns a slsk.LocalSong, or None after telling the user why there is none '''
         if not slsk.enabled():
-            await ui.ErrMsg.msg(interaction, "Soulseek is not configured (SLSK_USER and SLSK_PASS are not set).")
+            await ui.ErrMsg.msg(interaction, "Soulseek is not configured (SOCKSEEK_URL is not set).")
             return None
         try:
-            song = await slsk.fetch_song(query)
+            song = await slsk.fetch_song(query, input_type)
+        except slsk.SockseekError as e:
+            logger.error(f"Fetching {query} through sockseek failed: {e}")
+            await ui.ErrMsg.msg(interaction, f"sockseek failed: {e}")
+            return None
         except Exception as e:
-            logger.error(f"Fetching {query} from Soulseek/YouTube failed: {e}")
+            logger.error(f"Fetching {query} through sockseek failed: {e}")
             await ui.ErrMsg.msg(interaction, "Fetching the track failed and has been logged to console.")
             return None
         if song is None:
@@ -266,8 +285,14 @@ class MusicCog(commands.Cog):
         return song
 
     async def find_track(self, interaction: Interaction, query: str, querytype: str=None):
-        ''' Finds one track: in the Subsonic library, else the query is searched on Soulseek/YouTube as one string.
+        ''' Finds one track: a Spotify/YouTube link goes to sockseek; otherwise the Subsonic library is searched,
+        and when it has no match the query is searched on Soulseek/YouTube as one string.
         Returns a Song or slsk.LocalSong, or None after telling the user why there is none '''
+        if querytype in slsk.INPUT_TYPES:
+            if not slsk.check_link(query, querytype)[0]:
+                await ui.ErrMsg.msg(interaction, f"Enter a valid {querytype.capitalize()} link.")
+                return None
+            return await self.external_song(interaction, query.strip(), slsk.INPUT_TYPES[querytype])
         if querytype != "soulseek":
             songs = (await subsonic.search(query, artist_count=0, album_count=0, song_count=1)).songs
             if songs == "Error":
@@ -280,8 +305,45 @@ class MusicCog(commands.Cog):
             return None
         return await self.external_song(interaction, query)
 
+    async def playlist_worker(self, player, voice_client, link: str, input_type: str) -> None:
+        ''' Adds the songs of a Spotify/YouTube playlist to the queue as they finish downloading '''
+        added = 0
+        try:
+            async with contextlib.aclosing(slsk.fetch_playlist(link, input_type)) as songs:
+                async for song in songs:
+                    if not voice_client.is_connected():
+                        break
+                    player.queue.append(song)
+                    added += 1
+                    await player.play_audio_queue(voice_client)  # starts the song unless one is playing
+        except asyncio.CancelledError:
+            raise
+        except slsk.SockseekError as e:
+            logger.error(f"Adding playlist {link} failed: {e}")
+            if added == 0:
+                await player._send("Error", f"sockseek failed: {e}")
+        except Exception as e:
+            logger.error(f"Adding playlist {link} failed: {e}")
+        finally:
+            player.playlist_task = None
+        if added == 0 and voice_client.is_connected():
+            await player._send("Playlist", "None of the songs of the playlist could be downloaded.")
+
+    async def start_playlist(self, interaction: Interaction, player, voice_client, link: str, querytype: str) -> None:
+        ''' Starts adding a playlist in the background; only one message is sent, when it starts '''
+        if not slsk.enabled():
+            await ui.ErrMsg.msg(interaction, "Soulseek is not configured (SOCKSEEK_URL is not set).")
+            return
+        if player.playlist_task is not None and not player.playlist_task.done():
+            await ui.ErrMsg.msg(interaction, "A playlist is still being added. Use /clear to stop it.")
+            return
+        await ui.SysMsg.msg(interaction, f"{interaction.user.display_name} started adding a playlist",
+                            f"Songs are added to the queue as they finish downloading (up to {slsk.PLAYLIST_MAX_SONGS}).\n{link}")
+        player.playlist_task = asyncio.create_task(
+            self.playlist_worker(player, voice_client, link.strip(), slsk.INPUT_TYPES[querytype]))
+
     @app_commands.command(name="play", description="Plays a specified track, album or playlist")
-    @app_commands.describe(querytype="Whether what you're searching is a track, album or playlist; soulseek searches Soulseek/YouTube", query="Enter a search query; if the library has no match, it is searched on Soulseek/YouTube")
+    @app_commands.describe(querytype="Whether what you're searching is a track, album or playlist; soulseek, spotify and youtube use sockseek", query="Enter a search query, or a Spotify/YouTube link; if the library has no match, it is searched on Soulseek/YouTube")
     @app_commands.autocomplete(querytype=play_querytype_autocomplete)
     @app_commands.autocomplete(query=play_query_autocomplete)
     async def play(self, interaction: Interaction, query: str, querytype: str=None) -> None:
@@ -305,8 +367,18 @@ class MusicCog(commands.Cog):
         player = data.guild_data(interaction.guild_id).player
         player.channel = interaction.channel
 
+        # A Spotify/YouTube playlist link adds up to PLAYLIST_MAX_SONGS songs as they finish downloading
+        if querytype in slsk.INPUT_TYPES:
+            valid, is_playlist = slsk.check_link(query, querytype)
+            if not valid:
+                await ui.ErrMsg.msg(interaction, f"Enter a valid {querytype.capitalize()} link.")
+                return
+            if is_playlist:
+                await self.start_playlist(interaction, player, voice_client, query, querytype)
+                return
+
         # Check if the query is a track or empty (default to track search if empty)
-        if querytype == "track" or querytype == "soulseek" or querytype == None:
+        if querytype == "track" or querytype == "soulseek" or querytype in slsk.INPUT_TYPES or querytype == None:
 
             song = await self.find_track(interaction, query, querytype)
             if song is None:
@@ -384,8 +456,9 @@ class MusicCog(commands.Cog):
 
 
     @app_commands.command(name="next", description="Searches for a track and places it next in the queue")
-    @app_commands.describe(query="Enter a search query; if the library has no match, it is searched on Soulseek/YouTube")
-    async def play_next(self, interaction: Interaction, query: str) -> None:
+    @app_commands.describe(query="Enter a search query, or a Spotify/YouTube link (a playlist link gives its first song)", querytype="track, or soulseek, spotify or youtube to use sockseek")
+    @app_commands.autocomplete(querytype=next_querytype_autocomplete)
+    async def play_next(self, interaction: Interaction, query: str, querytype: str=None) -> None:
         ''' Search for a track and place it next in the queue '''
         # This is a duplication of efforts made in the normal play function.
         # TODO: Fix it.
@@ -396,7 +469,7 @@ class MusicCog(commands.Cog):
         voice_client = await self.get_voice_client(interaction, should_connect=True)
         player = data.guild_data(interaction.guild_id).player
 
-        song = await self.find_track(interaction, query)
+        song = await self.find_track(interaction, query, querytype)
         if song is None:
             return
         songs = [song]
@@ -461,6 +534,22 @@ class MusicCog(commands.Cog):
 
 
 
+    @app_commands.command(name="download", description="Download the audio file of the current track")
+    async def download_current(self, interaction: Interaction) -> None:
+        ''' Posts the audio file of the currently playing track (or a download link when it is large) '''
+        song = data.guild_data(interaction.guild_id).player.current_song
+        if song is None:
+            await ui.ErrMsg.not_playing(interaction)
+            return
+        await trackfile.send_track_file(interaction, song)
+
+    @download_current.error
+    async def download_current_error(self, ctx, error):
+        logging.error(f"An error occurred while downloading the current track: {error}")
+        await ui.ErrMsg.msg(ctx, f"An unknown error has occurred and has been logged to console. Please contact an administrator. {error}")
+
+
+
     @app_commands.command(name="queue", description="View the current queue")
     async def show_queue(self, interaction: Interaction) -> None:
         ''' Show the current queue '''
@@ -503,8 +592,10 @@ class MusicCog(commands.Cog):
     @app_commands.command(name="clear", description="Clear the current queue")
     async def clear_queue(self, interaction: Interaction) -> None:
         '''Clear the queue'''
-        queue = data.guild_data(interaction.guild_id).player.queue
-        queue.clear()
+        player = data.guild_data(interaction.guild_id).player
+        if player.playlist_task is not None and not player.playlist_task.done():
+            player.playlist_task.cancel()  # stop adding the rest of a playlist
+        player.queue.clear()
 
         # Let the user know that the queue has been cleared
         await ui.SysMsg.queue_cleared(interaction)

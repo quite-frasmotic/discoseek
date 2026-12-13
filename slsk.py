@@ -1,53 +1,49 @@
-''' Fetches songs that are not in the Subsonic library: Soulseek (sockseek in another container),
-then YouTube (yt-dlp in that container). Results are kept in a size-limited cache in this container.
+''' Fetches songs that are not in the Subsonic library through the sockseek daemon (HTTP API, see
+sockseek_api.py): Soulseek first, then YouTube (the daemon's yt-dlp fallback). Results are copied into a
+size-limited cache in this container.
 
-The whole /play text is sent to sockseek as one search string ("-s" song mode, like typing it into the
-Soulseek search bar; "Artist - Song" is split into artist and title by sockseek).
+A search string is sent to sockseek as one song search ("Artist - Song" is split into artist and title by
+sockseek). YouTube links are given to sockseek as they are; a playlist link yields many songs.
+Spotify links are read with SpotAPI (spotify.py, no Spotify credentials needed) and each track is then
+searched as an "Artist - Title" string; with SPOTAPI=0 they are given to sockseek as they are.
 
-The sockseek container is reached with SOCKSEEK_EXEC, e.g.
-    docker exec -u 1000:1000 -e HOME=/tmp -i sockseek
-(needs the docker CLI and the docker socket in this container). Settings (all optional except the
-Soulseek login) are read from the environment / data.env:
-    SOCKSEEK_EXEC, SOCKSEEK_ARGS (default "--no-listen"), SLSK_USER, SLSK_PASS,
-    SOCKSEEK_TMP_DIR (default /tmp/discodrome, inside the sockseek container),
+Settings (all optional; see sockseek_api.py for the connection settings):
     SLSK_CACHE_DIR (default cache/songs), SLSK_CACHE_MAX_MB (default 500),
-    SLSK_TIMEOUT_S (default 90), SLSK_MAX_STALE_MS (default 30000), YT_TIMEOUT_S (default 120),
-    YTDLP_ARGS (extra yt-dlp arguments)
+    SLSK_TIMEOUT_S (default 150, one song), PLAYLIST_MAX_SONGS (default 100),
+    PLAYLIST_IDLE_TIMEOUT_S (default 300, a playlist is abandoned when no song finishes for this long),
+    SPOTAPI (default 1) and SPOTAPI_CONCURRENCY (default 3), see spotify.py,
+    DEEZER_API (artwork lookup, default https://api.deezer.com)
 '''
 
+import aiohttp
 import asyncio
 import hashlib
 import json
 import logging
 import os
-import shlex
-import uuid
+import re
+import shutil
+from typing import AsyncIterator
+from urllib.parse import parse_qs, urlparse
 from pathlib import Path
 
 from util import env  # noqa: F401  (loads data.env into the environment)
 import loudness
+import sockseek_api
+import spotify
+from sockseek_api import SockseekError, enabled  # noqa: F401
 from subsonic import Song
 
 logger = logging.getLogger(__name__)
 
 CACHE_DIR = Path(os.getenv("SLSK_CACHE_DIR", "cache/songs"))
 CACHE_MAX_BYTES = int(float(os.getenv("SLSK_CACHE_MAX_MB", "500")) * 1_000_000)
-SK_EXEC = shlex.split(os.getenv("SOCKSEEK_EXEC") or "docker exec -i sockseek")
-SK_ARGS = shlex.split(os.getenv("SOCKSEEK_ARGS") if os.getenv("SOCKSEEK_ARGS") is not None else "--no-listen")
-SLSK_USER = os.getenv("SLSK_USER", "")
-SLSK_PASS = os.getenv("SLSK_PASS", "")
-REMOTE_TMP = (os.getenv("SOCKSEEK_TMP_DIR") or "/tmp/discodrome").rstrip("/")
-SLSK_TIMEOUT = int(os.getenv("SLSK_TIMEOUT_S") or 90)
-STALE_MS = os.getenv("SLSK_MAX_STALE_MS") or "30000"
-YT_TIMEOUT = int(os.getenv("YT_TIMEOUT_S") or 120)
-YTDLP_ARGS = shlex.split(os.getenv("YTDLP_ARGS", ""))
+SLSK_TIMEOUT = int(os.getenv("SLSK_TIMEOUT_S") or 150)
+PLAYLIST_MAX_SONGS = int(os.getenv("PLAYLIST_MAX_SONGS") or 100)
+PLAYLIST_IDLE_TIMEOUT = int(os.getenv("PLAYLIST_IDLE_TIMEOUT_S") or 300)
 AUDIO_EXT = {".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav", ".aac", ".wma", ".webm"}
 SOURCE_LABEL = {"soulseek": "Soulseek", "youtube": "YouTube"}
-
-
-def enabled() -> bool:
-    ''' True when a Soulseek login is configured '''
-    return bool(SLSK_USER and SLSK_PASS)
+DEEZER_API = os.getenv("DEEZER_API", "https://api.deezer.com").rstrip("/")  # artwork lookup, no key needed
 
 
 def clean_query(text: str) -> str:
@@ -59,7 +55,7 @@ def clean_query(text: str) -> str:
 class LocalSong(Song):
     ''' A song that was fetched from Soulseek or YouTube and lives in the local cache '''
     def __init__(self, key: str, query: str, path: Path, source: str, info: dict,
-                 measured: dict | None = None, cached: bool = False) -> None:
+                 measured: dict | None = None, cached: bool = False, cover_file: str | None = None) -> None:
         label = SOURCE_LABEL.get(source, "Cache")
         super().__init__({"id": f"local:{key}", "title": info.get("title") or query,
                           "artist": info.get("artist") or label, "album": info.get("album") or label,
@@ -68,6 +64,8 @@ class LocalSong(Song):
                           "samplingRate": info.get("samplingRate", 0), "channelCount": info.get("channelCount", 0)})
         self.path = path
         self.source = source
+        self.query = query  # the search string, to fetch the file again when it was evicted from the cache
+        self.cover_file = cover_file
         self.loudness = measured
         self._origin = label + (", cached" if cached else "")
 
@@ -135,44 +133,11 @@ def _evict(keep: Path | None = None) -> None:
         total -= p.stat().st_size
         p.unlink(missing_ok=True)
         p.with_suffix(".json").unlink(missing_ok=True)
+        p.with_suffix(".jpg").unlink(missing_ok=True)
         logger.debug("cache: evicted %s", p.name)
 
 
-# ---- container access ----------------------------------------------------------------------
-async def _exec(*args: str, stdin: bytes | None = None, timeout: float = 30, stdout=asyncio.subprocess.PIPE):
-    proc = await asyncio.create_subprocess_exec(
-        *SK_EXEC, *args,
-        stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
-        stdout=stdout, stderr=asyncio.subprocess.PIPE)
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(stdin), timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise
-    return proc.returncode, out or b"", err or b""
-
-
-async def _list_audio(rdir: str) -> list[str]:
-    rc, out, _ = await _exec("find", f"{rdir}/out", "-type", "f")
-    files = [l for l in out.decode(errors="replace").splitlines() if l]
-    return [f for f in files if os.path.splitext(f)[1].lower() in AUDIO_EXT] if rc == 0 else []
-
-
-async def _pull(remote: str, dest: Path) -> bool:
-    ''' Copies a file out of the sockseek container into the cache '''
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".part")
-    with open(tmp, "wb") as f:
-        rc, _, err = await _exec("cat", "--", remote, stdout=f, timeout=120)
-    if rc != 0 or tmp.stat().st_size == 0:
-        logger.warning("copy from the sockseek container failed: %s", err.decode(errors="replace")[:200])
-        tmp.unlink(missing_ok=True)
-        return False
-    tmp.replace(dest)
-    return True
-
-
+# ---- file info -----------------------------------------------------------------------------
 _CODEC_NAMES = {"mp3": "mp3", "flac": "flac", "aac": "aac", "opus": "opus", "vorbis": "ogg", "alac": "alac",
                 "wmav2": "wma", "wmapro": "wma"}
 
@@ -202,73 +167,128 @@ async def _probe(path: Path) -> dict:
         return {}
 
 
-async def _soulseek(query: str, rdir: str) -> str | None:
-    rc, _, err = await _exec("mkdir", "-p", f"{rdir}/out")
-    if rc != 0:
-        raise RuntimeError(f"cannot write to the sockseek container: {err.decode(errors='replace')[:200]}")
-    cmd = ["timeout", str(SLSK_TIMEOUT), "sockseek", query, "-s",
-           "--output-dir", f"{rdir}/out",
-           "--name-format", "dl/{sartist( - )stitle|stitle|slsk-filename}",
-           "--index-path", f"{rdir}/index.csv",
-           "--max-stale-time", STALE_MS,
-           "--user", SLSK_USER, "--pass", SLSK_PASS, *SK_ARGS]
-    rc, out, err = await _exec(*cmd, timeout=SLSK_TIMEOUT + 15)
-    files = await _list_audio(rdir)
-    if not files:
-        logger.info("sockseek: nothing for %r (exit %s) %s", query, rc, (err or out).decode(errors="replace")[-200:])
-    return files[0] if files else None
+# ---- artwork -------------------------------------------------------------------------------
+# Like Navidrome: the picture embedded in the file first, then an online lookup (Deezer, no key needed).
+async def _extract_cover(path: Path, dest: Path) -> bool:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-loglevel", "error", "-nostdin", "-i", str(path), "-an", "-frames:v", "1",
+            "-vf", "scale='min(600,iw)':-2", str(dest),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        await asyncio.wait_for(proc.communicate(), 30)
+    except Exception:
+        pass
+    ok = dest.exists() and dest.stat().st_size > 0
+    if not ok:
+        dest.unlink(missing_ok=True)
+    return ok
 
 
-async def _youtube(query: str, rdir: str) -> str | None:
-    rc, out, err = await _exec(
-        "timeout", str(YT_TIMEOUT), "yt-dlp", "-q", "--no-warnings", "--no-playlist", "--no-simulate",
-        "-f", "bestaudio/best", "-x", "--match-filter", "duration<=900 & !is_live", *YTDLP_ARGS,
-        "-o", f"{rdir}/out/yt/%(title)s [%(id)s].%(ext)s", "--print", "after_move:filepath",
-        f"ytsearch1:{query}", timeout=YT_TIMEOUT + 15)
-    lines = [l for l in out.decode(errors="replace").splitlines() if l.strip()]
-    if rc != 0 or not lines:
-        logger.info("yt-dlp: nothing for %r (exit %s) %s", query, rc, err.decode(errors="replace")[-200:])
-        return None
-    return lines[-1]
+def _tokens(text: str) -> set[str]:
+    text = re.sub(r"[\(\[][^\)\]]*[\)\]]", " ", text or "")  # "(Remastered 2011)" and the like
+    return set(re.findall(r"\w+", text.casefold()))
 
 
-# ---- public API ----------------------------------------------------------------------------
-_sk_lock = asyncio.Lock()  # one search at a time: one Soulseek login, one listen port
+async def _online_cover(query: str, info: dict, dest: Path) -> bool:
+    ''' Looks the song up on Deezer. A result is accepted only when its title and artist words all
+    occur in what we know about the song (the search string and the file's tags). '''
+    known = _tokens(" ".join([query, info.get("artist") or "", info.get("title") or ""]))
+    q = (f'artist:"{info["artist"]}" track:"{info["title"]}"' if info.get("artist") and info.get("title") else query)
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.get(f"{DEEZER_API}/search", params={"q": q, "limit": 10}) as r:
+                results = (await r.json(content_type=None)).get("data", []) if r.status == 200 else []
+            for item in results:
+                title, artist = _tokens(item.get("title")), _tokens((item.get("artist") or {}).get("name"))
+                if not title or not artist or not (title <= known and artist <= known):
+                    continue
+                url = (item.get("album") or {}).get("cover_big") or (item.get("album") or {}).get("cover_medium")
+                if not url:
+                    continue
+                async with session.get(url) as img:
+                    data = await img.read() if img.status == 200 and img.content_type.startswith("image/") else b""
+                if data:
+                    dest.write_bytes(data)
+                    return True
+    except Exception as e:
+        logger.info("artwork lookup failed for %r: %s", query, e)
+    return False
+
+
+async def _fetch_cover(query: str, path: Path, info: dict) -> None:
+    dest = path.with_suffix(".jpg")
+    if not await _extract_cover(path, dest):
+        await _online_cover(query, info, dest)
+
+
+# ---- links ---------------------------------------------------------------------------------
+INPUT_TYPES = {"spotify": "Spotify", "youtube": "YouTube"}  # querytype -> sockseek input type
+
+
+def check_link(text: str, kind: str) -> tuple[bool, bool]:
+    ''' (is a valid link of that kind, points to a playlist/album). kind is "spotify" or "youtube" '''
+    try:
+        url = urlparse(text.strip())
+    except ValueError:
+        return False, False
+    if url.scheme not in ("http", "https") or not url.hostname:
+        return False, False
+    host = url.hostname.lower()
+    if kind == "spotify":
+        if not (host == "spotify.com" or host.endswith(".spotify.com") or host == "spotify.link"):
+            return False, False
+        return True, "/playlist/" in url.path or "/album/" in url.path
+    if kind == "youtube":
+        if not (host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com")):
+            return False, False
+        return True, "list" in parse_qs(url.query) or url.path.rstrip("/") == "/playlist"
+    return False, False
+
+
+# ---- fetching ------------------------------------------------------------------------------
 _inflight: dict[str, asyncio.Task] = {}
 
 
-async def _download(key: str, query: str) -> Path | None:
-    async with _sk_lock:
-        rdir = f"{REMOTE_TMP}/{uuid.uuid4().hex[:12]}"
+async def _ingest(key: str, query: str, result: sockseek_api.Result) -> Path:
+    ''' Copies a downloaded file into the cache, with its loudness measurement, artwork and source '''
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    dest = CACHE_DIR / f"{key}{result.path.suffix.lower()}"
+    tmp = dest.with_name(dest.name + ".part")
+    await asyncio.to_thread(shutil.copyfile, result.path, tmp)
+    tmp.replace(dest)
+    result.path.unlink(missing_ok=True)
+    measured = await loudness.measure(dest) if loudness.ENABLED else None
+    await _fetch_cover(query, dest, await _probe(dest))
+    _meta_path(key).write_text(json.dumps({"source": result.source, "query": query, "loudness": measured}))
+    return dest
+
+
+async def _download(key: str, query: str, input_type: str) -> Path | None:
+    async with sockseek_api.session(query, input_type, 1, timeout=SLSK_TIMEOUT, idle_timeout=SLSK_TIMEOUT) as songs:
+        async for result in songs:
+            return await _ingest(key, query, result)
+    logger.info("nothing found for %r", query)
+    return None
+
+
+def _song(key: str, query: str, path: Path, meta: dict, info: dict, cached: bool) -> LocalSong:
+    cover = path.with_suffix(".jpg")
+    return LocalSong(key, query, path, meta.get("source", "cache"), info, meta.get("loudness"), cached,
+                     str(cover) if cover.exists() else None)
+
+
+async def fetch_song(query: str, input_type: str = "String") -> LocalSong | None:
+    ''' Returns one song as a local file (cache, Soulseek, then YouTube), or None if nothing was found.
+    input_type is "String" (a search string) or "Spotify"/"YouTube" (a link; a playlist link gives its first song).
+    Raises SockseekError when the daemon cannot be used (or a Spotify link cannot be read). '''
+    if input_type == "Spotify" and spotify.available():
+        # SpotAPI turns the link into "Artist - Title"; a playlist/album link gives its first track
         try:
-            remote, source = None, "soulseek"
-            try:
-                remote = await _soulseek(query, rdir)
-            except (asyncio.TimeoutError, RuntimeError, OSError) as e:
-                logger.warning("Soulseek search failed: %s", e)
-            if remote is None:
-                remote, source = await _youtube(query, rdir), "youtube"
-            if remote is None:
-                return None
-            dest = CACHE_DIR / f"{key}{os.path.splitext(remote)[1].lower()}"
-            if not await _pull(remote, dest):
-                return None
-            measured = await loudness.measure(dest) if loudness.ENABLED else None
-            _meta_path(key).write_text(json.dumps({"source": source, "query": query, "loudness": measured}))
-            return dest
-        except (asyncio.TimeoutError, OSError) as e:
-            logger.warning("fetching %r failed: %s", query, e)
-            return None
-        finally:
-            try:
-                await _exec("rm", "-rf", "--", rdir, timeout=30)
-            except Exception:
-                pass
-
-
-async def fetch_song(query: str) -> LocalSong | None:
-    ''' Returns the song as a local file (cache, Soulseek, then YouTube), or None if nothing was found '''
-    query = clean_query(query)
+            query = (await spotify.resolve(query, 1))[0]
+        except spotify.SpotifyError as e:
+            raise SockseekError(f"Spotify: {e}") from e
+        input_type = "String"
+    query = clean_query(query) if input_type == "String" else query.strip()
     if not query:
         return None
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -280,13 +300,71 @@ async def fetch_song(query: str) -> LocalSong | None:
     else:
         task = _inflight.get(key)
         if task is None:  # identical simultaneous requests share one download
-            task = asyncio.create_task(_download(key, query))
+            task = asyncio.create_task(_download(key, query, input_type))
             _inflight[key] = task
             task.add_done_callback(lambda _t, k=key: _inflight.pop(k, None))
         path = await asyncio.shield(task)
         if path is None:
             return None
         _evict(keep=path)
-    meta = _read_meta(key)
-    return LocalSong(key, query, path, meta.get("source", "cache"), await _probe(path),
-                     meta.get("loudness"), cached)
+    return _song(key, query, path, _read_meta(key), await _probe(path), cached)
+
+
+async def _fetch_spotify_playlist(link: str, limit: int) -> AsyncIterator[LocalSong]:
+    ''' The tracks of a Spotify playlist/album, read with SpotAPI, are searched a few at a time; each song is
+    yielded as soon as it is downloaded (in no particular order). Tracks that are not found are skipped. '''
+    try:
+        queries = await spotify.resolve(link, limit)
+    except spotify.SpotifyError as e:
+        raise SockseekError(f"Spotify: {e}") from e
+    gate = asyncio.Semaphore(spotify.CONCURRENCY)
+    errors: list[Exception] = []
+
+    async def one(query: str) -> LocalSong | None:
+        async with gate:
+            try:
+                return await fetch_song(query)
+            except SockseekError as e:
+                errors.append(e)
+            except Exception as e:
+                logger.error("fetching %r failed: %s", query, e)
+            return None
+
+    tasks = [asyncio.create_task(one(q)) for q in queries]
+    yielded = 0
+    try:
+        for finished in asyncio.as_completed(tasks):
+            song = await finished
+            if song is not None:
+                yielded += 1
+                yield song
+        if yielded == 0 and errors:
+            raise errors[0]
+    finally:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def fetch_playlist(link: str, input_type: str, limit: int | None = None) -> AsyncIterator[LocalSong]:
+    ''' Yields the songs of a Spotify/YouTube playlist link as they finish downloading (in no particular
+    order), at most `limit` (default PLAYLIST_MAX_SONGS). Raises SockseekError when nothing could be read. '''
+    limit = limit or PLAYLIST_MAX_SONGS
+    link = link.strip()
+    if input_type == "Spotify" and spotify.available():
+        async for song in _fetch_spotify_playlist(link, limit):
+            yield song
+        return
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    count = 0
+    async with sockseek_api.session(link, input_type, limit, timeout=3600, idle_timeout=PLAYLIST_IDLE_TIMEOUT) as songs:
+        async for result in songs:
+            key = _key(f"{link}|{result.name}")
+            info = await _probe(result.path)
+            query = " - ".join(x for x in (info.get("artist"), info.get("title")) if x) or result.path.stem
+            path = await _ingest(key, query, result)
+            _evict(keep=path)
+            yield _song(key, query, path, _read_meta(key), await _probe(path), False)
+            count += 1
+            if count >= limit:
+                break
