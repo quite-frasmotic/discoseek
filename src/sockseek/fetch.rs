@@ -19,7 +19,13 @@ use crate::config::SockseekConfig;
 use crate::inflight::{Inflight, SharedTask};
 
 /// Songs that are added as they finish downloading
-pub type SongStream = mpsc::Receiver<Result<Arc<FetchedSong>>>;
+/// A song of a playlist or album, and where it belongs in the album when that is known
+pub struct CollectionSong {
+    pub song: Arc<FetchedSong>,
+    pub album_position: Option<u32>,
+}
+
+pub type SongStream = mpsc::Receiver<Result<CollectionSong>>;
 
 type DownloadTask = SharedTask<Result<Option<PathBuf>>>;
 

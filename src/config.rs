@@ -39,6 +39,8 @@ pub enum AuthMode {
 /// The sockseek daemon (Soulseek, then YouTube) and the cache of the songs it fetched.
 pub struct SockseekConfig {
     pub url: String,
+    /// Sent as X-API-Key; not needed when the daemon runs with --no-auth
+    pub api_key: Option<String>,
     pub output_dir: String,
     pub output_mount: String,
     pub poll_interval: Duration,
@@ -119,6 +121,7 @@ impl SockseekConfig {
         }
         Ok(Some(Self {
             url,
+            api_key: optional("SOCKSEEK_API_KEY")?,
             output_dir: text("SOCKSEEK_OUTPUT_DIR", "/data/discoseek").trim_end_matches('/').into(),
             output_mount: text("SOCKSEEK_OUTPUT_MOUNT", "/sockseek").trim_end_matches('/').into(),
             poll_interval: seconds("SOCKSEEK_POLL_S", 0.5)?,

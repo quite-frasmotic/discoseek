@@ -19,7 +19,9 @@ const TITLE_LIMIT: usize = 256;
 const DESCRIPTION_LIMIT: usize = 4096;
 const MORE_SUFFIX_RESERVE: usize = "**And 999 more...**".len();
 const THUMBNAIL_NAME: &str = "cover.jpg";
-const DOWNLOAD_EMOJI: char = '⬇';
+pub const DOWNLOAD_EMOJI: char = '⬇';
+/// Discord fits at most 5 buttons in a row
+const BUTTONS_PER_ROW: usize = 5;
 
 pub fn embed(title: &str, description: Option<&str>) -> CreateEmbed<'static> {
     let embed = CreateEmbed::new().colour(EMBED_COLOUR).title(truncate(title, TITLE_LIMIT));
@@ -72,7 +74,7 @@ impl Reply {
 
     fn components(&self) -> Vec<CreateComponent<'static>> {
         let menus = self.menus.iter().map(|menu| CreateActionRow::SelectMenu(menu.clone()));
-        let buttons = (!self.buttons.is_empty()).then(|| CreateActionRow::buttons(self.buttons.clone()));
+        let buttons = self.buttons.chunks(BUTTONS_PER_ROW).map(|row| CreateActionRow::buttons(row.to_vec()));
         menus.chain(buttons).map(CreateComponent::ActionRow).collect()
     }
 

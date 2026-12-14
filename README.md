@@ -23,6 +23,11 @@ A Discord music bot that seamlessly streams music from your personal music serve
 | `/next` | Place a track next in the queue and start playing (also takes a Spotify or YouTube link) |
 | `/disco` | Play an artist's entire discography |
 | `/queue` | View the current queue |
+| `/history` | View the last 10 played tracks, with a download button for each |
+| `/move` | Move a track in the queue: `5 2` (or `52`) moves track 5 to position 2 |
+| `/remove` | Remove a track from the queue by position, or several: `1-3` |
+| `/replay` | Start the current track again from the beginning |
+| `/stop` | Stop the current track and leave; the queue is kept for 2 minutes in case the bot is called back |
 | `/clear` | Clear the current queue |
 | `/shuffle` | Shuffle the current queue |
 | `/skip` | Skip the current track |
@@ -31,8 +36,7 @@ A Discord music bot that seamlessly streams music from your personal music serve
 | `/download` | Download the audio file of the current track |
 | `/nowplaying` | Show the current track, where playback is, and its details |
 | `/autoplay` | Toggle autoplay |
-| `/playlists` | List available playlists |
-| `/playlist` | Play a library playlist |
+| `/playlist` | Play a library playlist (the picker lists them, up to 25) |
 | `/wrong` | The current Soulseek song is the wrong version: play another one, shared by someone else |
 | `/jammer` | Toggle a speech jammer on a user: their voice is played back to them as they speak. The bot joins their voice channel when it is in none. Several users can be jammed at once (needs the Mute Members permission) |
 | `/join` | Join your voice channel without playing anything |
@@ -105,7 +109,8 @@ All settings are read from the environment or from `data.env` (see `data.env.exa
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `SOCKSEEK_URL` | URL of the sockseek daemon; setting it turns these features on | |
+| `SOCKSEEK_URL` | URL of the sockseek daemon (4.0.0-beta.9 or later); setting it turns these features on | |
+| `SOCKSEEK_API_KEY` | API key for the daemon, from `sockseek auth keys create discoseek`; not needed with `--no-auth` | |
 | `SOCKSEEK_OUTPUT_DIR` | The shared download directory, as the daemon sees it | `/data/discoseek` |
 | `SOCKSEEK_OUTPUT_MOUNT` | The same directory, as the bot sees it | `/sockseek` |
 | `SOCKSEEK_POLL_S` | How often a job is checked, in seconds | `0.5` |

@@ -95,6 +95,7 @@ impl Player {
             }
             Track::Library(_) => {}
         }
+        self.remember_played(&track);
         self.state().playback = Playback::Playing(track, handle);
         self.show_track_in_voice_status(app).await;
         true

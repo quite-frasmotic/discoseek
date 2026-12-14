@@ -27,6 +27,8 @@ pub struct Probe {
     pub artist: Option<String>,
     pub title: Option<String>,
     pub album: Option<String>,
+    /// The disc and track numbers of the tags, as one number that sorts the album
+    pub album_position: Option<u32>,
     pub duration: u32,
     pub format: AudioFormat,
 }
@@ -80,6 +82,7 @@ impl Probe {
             artist: tag("artist").or_else(|| tag("album_artist")),
             title: tag("title"),
             album: tag("album"),
+            album_position: album_position(tag("disc").as_deref(), tag("track").as_deref()),
             duration: number(&container, "duration").or_else(|| number(&stream, "duration")).unwrap_or(0.0) as u32,
             format: AudioFormat {
                 codec: codec_name(text(&stream, "codec_name")),
@@ -123,6 +126,15 @@ fn is_audio(stream: &Map<String, Value>) -> bool {
 
 fn text<'a>(object: &'a Map<String, Value>, name: &str) -> &'a str {
     object.get(name).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Tracks of disc 2 come after those of disc 1; tags read "3" or "3/12"
+fn album_position(disc: Option<&str>, track: Option<&str>) -> Option<u32> {
+    const TRACKS_PER_DISC: u32 = 1000;
+    let leading_number = |tag: &str| tag.split('/').next()?.trim().parse::<u32>().ok();
+    let track = leading_number(track?)?;
+    let disc = disc.and_then(leading_number).unwrap_or(1);
+    Some(disc * TRACKS_PER_DISC + track)
 }
 
 fn number(object: &Map<String, Value>, name: &str) -> Option<f64> {
@@ -262,6 +274,14 @@ fn matching_cover_url<'a>(results: &'a [DeezerTrack], known: &HashSet<String>) -
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn orders_album_tracks_by_disc_and_number() {
+        assert_eq!(album_position(None, Some("3/12")), Some(1003));
+        assert!(album_position(Some("2"), Some("1")) > album_position(Some("1/2"), Some("14")));
+        assert_eq!(album_position(Some("1"), None), None);
+    }
+
     use super::*;
 
     #[test]

@@ -31,6 +31,9 @@ pub async fn autocomplete(app: &Arc<App>, ctx: &Context, interaction: &CommandIn
 
 type Choices = crate::subsonic::Result<Vec<AutocompleteChoice<'static>>>;
 
+/// Discord shows at most 25 suggestions
+const MAX_CHOICES: usize = 25;
+
 /// Albums when the text asks for one, otherwise songs (random ones while the text is empty)
 async fn track_choices(app: &App, current: &str) -> Choices {
     let count = app.config.discord.suggestion_count;
@@ -67,7 +70,7 @@ async fn playlist_choices(app: &App, current: &str) -> Choices {
     Ok(playlists
         .into_iter()
         .filter(|playlist| playlist.name.to_lowercase().contains(&current))
-        .take(app.config.discord.suggestion_count)
+        .take(MAX_CHOICES)
         .map(|playlist| choice(playlist.name.clone(), playlist.name))
         .collect())
 }

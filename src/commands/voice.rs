@@ -27,6 +27,7 @@ impl Invocation<'_> {
                 return None;
             }
             player.forget_track();
+            player.keep_queue();
             player.use_default_autoplay();
         }
         Some(player)
@@ -53,6 +54,7 @@ impl Invocation<'_> {
             }
             _ if self.join(channel).await => {
                 player.forget_track();
+                player.keep_queue();
                 player.use_default_autoplay();
                 true
             }
@@ -96,7 +98,7 @@ impl Invocation<'_> {
     }
 }
 
-/// /join: joins the user's voice channel without playing anything
+/// /join: joins the user's voice channel; it only plays a queue kept after /stop
 pub async fn join(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     let Some(channel) = invocation.voice_channel_of(invocation.command.user.id) else {
         return invocation.refuse("You are not connected to a voice channel.").await;
@@ -104,7 +106,26 @@ pub async fn join(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     invocation.responder.defer().await;
     if invocation.connect_to(channel).await {
         invocation.responder.send(Reply::new("Joined the voice channel").description(format!("<#{channel}>"))).await;
+        let player = invocation.player();
+        if !player.queue().is_empty() {
+            player.play_next(invocation.app).await;
+        }
     }
+    Ok(())
+}
+
+/// /stop: stops the track and leaves; the queue is kept for a while in case the bot is called back
+pub async fn stop(invocation: &Invocation<'_>) -> anyhow::Result<()> {
+    if !invocation.require_voice().await {
+        return Ok(());
+    }
+    let player = invocation.player();
+    player.stop_and_keep();
+    leave(invocation.app, invocation.guild).await;
+    player.clear_later(invocation.app);
+    let reply = Reply::new(format!("Stopped by {}", invocation.user_name()))
+        .description("The queue is kept for 2 minutes: bring me back with /join or /play to continue it.");
+    invocation.responder.send(reply).await;
     Ok(())
 }
 
@@ -117,14 +138,18 @@ pub async fn leave_when_alone(app: Arc<App>, ctx: Context, guild: GuildId) {
     if !is_alone(&app, &ctx, guild).await {
         return;
     }
-    let player = app.players.get(guild);
-    player.reset();
-    player.show_track_in_voice_status(&app).await;
+    app.players.get(guild).reset();
+    leave(&app, guild).await;
+    tracing::info!("disconnected and cleared the queue as nobody else is in the voice channel");
+}
+
+/// Leaves the voice channel, emptying its status and stopping the jammer
+async fn leave(app: &App, guild: GuildId) {
+    app.players.get(guild).show_track_in_voice_status(app).await;
     app.jammers.stop(guild);
     if let Err(error) = app.songbird.remove(guild).await {
         tracing::error!("leaving the voice channel failed: {error}");
     }
-    tracing::info!("disconnected and cleared the queue as nobody else is in the voice channel");
 }
 
 async fn is_alone(app: &App, ctx: &Context, guild: GuildId) -> bool {

@@ -17,14 +17,28 @@ pub fn definitions() -> Vec<CreateCommand<'static>> {
             .add_option(text_option("artist", "The artist to play")),
         command("playlist", "Plays a playlist from the library")
             .add_option(text_option("query", "The name of a library playlist")),
-        command("playlists", "List all playlists"),
         command("join", "Join your voice channel"),
+        command("stop", "Stop the current track and leave; the queue is kept for 2 minutes"),
+        command("replay", "Start the current track again from the beginning"),
         command("pause", "Pause the current track"),
         command("resume", "Resume the paused track"),
         command("skip", "Skip the current track"),
         command("download", "Download the audio file of the current track"),
         command("nowplaying", "Show the current track and its details"),
         command("queue", "View the current queue"),
+        command("history", "View recently played tracks, with download buttons"),
+        command("move", "Move a track in the queue").add_option(
+            CreateCommandOption::new(
+                CommandOptionType::String,
+                "positions",
+                "From and to, such as \"5 2\" or \"52\" to move track 5 to position 2",
+            )
+            .required(true),
+        ),
+        command("remove", "Remove tracks from the queue").add_option(
+            CreateCommandOption::new(CommandOptionType::String, "positions", "A position, such as \"3\", or \"1-3\"")
+                .required(true),
+        ),
         command("clear", "Clear the current queue"),
         command("shuffle", "Shuffles the current queue"),
         command("autoplay", "Toggles autoplay").add_option(
@@ -41,7 +55,7 @@ pub fn definitions() -> Vec<CreateCommand<'static>> {
         command("wrong", "The current Soulseek song is the wrong version: play another one"),
         command("settings", "Change the bot's settings for this server")
             .default_member_permissions(Permissions::MANAGE_GUILD),
-        command("jammer", "Toggles a speech jammer on a user: their voice is played back to them as they speak")
+        command("jammer", "Toggles speech jammer on a user")
             .add_option(CreateCommandOption::new(CommandOptionType::User, "user", "The user to jam").required(true))
             .default_member_permissions(Permissions::MUTE_MEMBERS),
     ]

@@ -6,8 +6,10 @@ mod state;
 mod voice_status;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
@@ -15,9 +17,15 @@ use serenity::all::{GenericChannelId, GuildId, Http};
 use songbird::tracks::TrackHandle;
 use tokio::task::AbortHandle;
 
+use crate::app::App;
 use crate::settings::GuildSettings;
 use crate::track::Track;
 use crate::ui;
+
+/// Recently played tracks kept for /history
+const HISTORY_LENGTH: usize = 10;
+/// After /stop, the queue is kept this long for the bot to come back
+const STOP_GRACE_PERIOD: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AutoplayMode {
@@ -49,6 +57,10 @@ struct PlayerState {
     settings: GuildSettings,
     notifier: Option<Notifier>,
     collection: Option<AbortHandle>,
+    /// Played tracks, the latest first
+    history: VecDeque<Track>,
+    /// Clears the queue when the bot does not come back after /stop
+    clear_after_stop: Option<AbortHandle>,
 }
 
 #[derive(Default)]
@@ -89,6 +101,68 @@ impl Player {
         state.queue.clear();
         if let Some(collection) = state.collection.take() {
             collection.abort();
+        }
+    }
+
+    /// Moves the queued track at `from` to `to` (both from 0); `None` when either is outside the queue
+    pub fn move_track(&self, from: usize, to: usize) -> Option<Track> {
+        let mut state = self.state();
+        if to >= state.queue.len() {
+            return None;
+        }
+        let track = state.queue.remove(from)?;
+        state.queue.insert(to, track.clone());
+        Some(track)
+    }
+
+    /// Removes the queued tracks at these places (from 0); empty when the range is outside the queue
+    pub fn remove(&self, places: RangeInclusive<usize>) -> Vec<Track> {
+        let mut state = self.state();
+        if *places.end() >= state.queue.len() {
+            return Vec::new();
+        }
+        state.queue.drain(places).collect()
+    }
+
+    /// Recently played tracks, the latest first
+    pub fn history(&self) -> Vec<Track> {
+        self.state().history.iter().cloned().collect()
+    }
+
+    fn remember_played(&self, track: &Track) {
+        let mut state = self.state();
+        state.history.retain(|played| played.download_id() != track.download_id());
+        state.history.push_front(track.clone());
+        state.history.truncate(HISTORY_LENGTH);
+    }
+
+    /// The queue is cleared in a while unless the bot joins a voice channel again before
+    pub fn clear_later(self: &Arc<Self>, app: &Arc<App>) {
+        let (player, app) = (self.clone(), app.clone());
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(STOP_GRACE_PERIOD).await;
+            if app.voice_channel(player.guild).await.is_none() {
+                player.reset();
+            }
+        });
+        if let Some(previous) = self.state().clear_after_stop.replace(task.abort_handle()) {
+            previous.abort();
+        }
+    }
+
+    /// Keeps the queue that was to be cleared after /stop
+    pub fn keep_queue(&self) {
+        if let Some(pending) = self.state().clear_after_stop.take() {
+            pending.abort();
+        }
+    }
+
+    /// Stops the track and puts it back first in the queue
+    pub fn stop_and_keep(&self) {
+        let track = self.current();
+        self.forget_track();
+        if let Some(track) = track {
+            self.enqueue_next(track);
         }
     }
 

@@ -54,6 +54,21 @@ pub async fn skip(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// /replay: the current track starts again from the beginning
+pub async fn replay(invocation: &Invocation<'_>) -> anyhow::Result<()> {
+    if !invocation.require_voice().await {
+        return Ok(());
+    }
+    let player = invocation.player_for_playback();
+    let Some(track) = player.current().filter(|_| player.track_handle().is_some()) else {
+        return invocation.refuse(NOTHING_PLAYING_MESSAGE).await;
+    };
+    let title = track.info().title.clone();
+    player.play_instead(track);
+    invocation.responder.send(Reply::new(format!("{} restarted **{title}**", invocation.user_name()))).await;
+    Ok(())
+}
+
 /// The playing track, where playback is, and its details
 pub async fn now_playing(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     let player = invocation.player();
@@ -129,20 +144,6 @@ pub async fn autoplay(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     if invocation.app.songbird.get(invocation.guild).is_some() {
         invocation.player_for_playback().play_next(invocation.app).await;
     }
-    Ok(())
-}
-
-pub async fn list_playlists(invocation: &Invocation<'_>) -> anyhow::Result<()> {
-    let playlists = invocation.app.subsonic.playlists().await?;
-    let entries: Vec<String> = playlists
-        .iter()
-        .map(|playlist| {
-            format!("**{}**\n{}", playlist.name, ui::songs_and_duration(playlist.song_count, playlist.duration))
-        })
-        .collect();
-    let list = ui::numbered_list(&entries, "");
-    let description = if list.is_empty() { "No playlists found.".to_owned() } else { list };
-    invocation.responder.send(Reply::new("Available playlists").description(description)).await;
     Ok(())
 }
 

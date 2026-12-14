@@ -5,6 +5,7 @@ mod control;
 mod definitions;
 mod jammer;
 mod play;
+mod queue;
 mod settings;
 mod status;
 mod voice;
@@ -101,7 +102,6 @@ async fn dispatch(invocation: &Invocation<'_>) -> anyhow::Result<()> {
         "next" => play::play_next(invocation).await,
         "disco" => play::discography(invocation).await,
         "playlist" => play::playlist(invocation).await,
-        "playlists" => control::list_playlists(invocation).await,
         "pause" => control::pause(invocation).await,
         "resume" => control::resume(invocation).await,
         "skip" => control::skip(invocation).await,
@@ -115,6 +115,11 @@ async fn dispatch(invocation: &Invocation<'_>) -> anyhow::Result<()> {
         "settings" => settings::show(invocation).await,
         "jammer" => jammer::jammer(invocation).await,
         "join" => voice::join(invocation).await,
+        "stop" => voice::stop(invocation).await,
+        "replay" => control::replay(invocation).await,
+        "move" => queue::move_track(invocation).await,
+        "remove" => queue::remove(invocation).await,
+        "history" => queue::history(invocation).await,
         other => anyhow::bail!("unknown command /{other}"),
     }
 }
