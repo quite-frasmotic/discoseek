@@ -3,10 +3,17 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serenity::all::{Command, Context, EventHandler, FullEvent, Interaction, VoiceState};
+use serenity::all::{ApplicationId, Command, Context, EventHandler, FullEvent, Interaction, Permissions, VoiceState};
 
 use crate::app::App;
 use crate::commands;
+
+/// What the bot does in a guild: post player notifications and play audio in voice channels
+const INVITE_PERMISSIONS: Permissions = Permissions::VIEW_CHANNEL
+    .union(Permissions::SEND_MESSAGES)
+    .union(Permissions::EMBED_LINKS)
+    .union(Permissions::CONNECT)
+    .union(Permissions::SPEAK);
 
 #[derive(Default)]
 pub struct Handler {
@@ -20,6 +27,7 @@ impl EventHandler for Handler {
         match event {
             FullEvent::Ready { data_about_bot, .. } => {
                 tracing::info!("logged in as {} in {} guilds", data_about_bot.user.name, data_about_bot.guilds.len());
+                tracing::info!("invite link: {}", invite_link(data_about_bot.application.id));
                 self.register_commands(&app, ctx).await;
             }
             FullEvent::InteractionCreate { interaction, .. } => handle_interaction(&app, ctx, interaction).await,
@@ -46,6 +54,14 @@ impl Handler {
     }
 }
 
+/// The bot needs no privileged gateway intents, so the link's scopes and permissions are all it takes to add it
+fn invite_link(application: ApplicationId) -> String {
+    format!(
+        "https://discord.com/oauth2/authorize?client_id={application}&scope=bot+applications.commands&permissions={}",
+        INVITE_PERMISSIONS.bits()
+    )
+}
+
 async fn handle_interaction(app: &Arc<App>, ctx: &Context, interaction: &Interaction) {
     match interaction {
         Interaction::Command(command) => commands::run(app, ctx, command).await,
@@ -59,4 +75,16 @@ async fn handle_interaction(app: &Arc<App>, ctx: &Context, interaction: &Interac
 fn watch_voice_channel(app: Arc<App>, ctx: &Context, state: &VoiceState) {
     let Some(guild) = state.guild_id else { return };
     tokio::spawn(commands::leave_when_alone(app, ctx.clone(), guild));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invite_link_asks_for_commands_and_voice_permissions() {
+        let link = invite_link(ApplicationId::new(123));
+        let expected = "client_id=123&scope=bot+applications.commands&permissions=3165184";
+        assert_eq!(link, format!("https://discord.com/oauth2/authorize?{expected}"));
+    }
 }

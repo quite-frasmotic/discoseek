@@ -55,10 +55,9 @@ A Discord music bot that seamlessly streams music from your personal music serve
 3. Navigate to the **Bot** tab and click **Add Bot**
 4. Under the TOKEN section, click **Reset Token** and copy your new token
 5. No privileged gateway intents are needed; the slash commands are registered automatically on start
-6. Navigate to **OAuth2 → URL Generator**
-7. Select the following scopes: `bot`, `applications.commands`
-8. Select bot permissions: `Send Messages`, `Connect`, `Speak`, `Use Voice Activity`, `Read Message History`
-9. Copy the generated URL and paste it into your browser to invite the bot to your server
+6. Once the bot is running, open the invite link it logs on start to add it to your server. It asks for the `bot` and
+   `applications.commands` scopes with the `View Channels`, `Send Messages`, `Embed Links`, `Connect` and `Speak`
+   permissions
 
 ### Step 2 — Gather Required Information
 
