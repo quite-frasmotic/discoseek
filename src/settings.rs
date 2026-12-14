@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 use serenity::all::UserId;
 
+use crate::config::{SubsonicConfig, ZiplineConfig};
 use crate::player::AutoplayMode;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuildSettings {
     /// The playing track is shown as the status of the voice channel
     #[serde(default)]
@@ -16,6 +17,12 @@ pub struct GuildSettings {
     /// Users who cannot be jammed
     #[serde(default)]
     pub jammer_blacklist: Vec<UserId>,
+    /// The server's music library; the bot's default when not set
+    #[serde(default)]
+    pub library: Option<SubsonicConfig>,
+    /// The server's file host for large downloads; the bot's default when not set
+    #[serde(default)]
+    pub zipline: Option<ZiplineConfig>,
 }
 
 /// A setting that is on or off

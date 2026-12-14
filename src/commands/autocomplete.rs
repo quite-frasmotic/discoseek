@@ -8,15 +8,18 @@ use serenity::all::{
 
 use super::play::album_search_terms;
 use crate::app::App;
-use crate::subsonic::SearchCounts;
+use crate::subsonic::{SearchCounts, Subsonic};
 use crate::track::LibrarySong;
 
 pub async fn autocomplete(app: &Arc<App>, ctx: &Context, interaction: &CommandInteraction) {
     let Some(option) = interaction.data.autocomplete() else { return };
-    let choices = match interaction.data.name.as_str() {
-        "play" | "next" => track_choices(app, option.value).await,
-        "disco" => artist_choices(app, option.value).await,
-        "playlist" => playlist_choices(app, option.value).await,
+    let library = interaction.guild_id.and_then(|guild| app.library(guild));
+    let choices = match (interaction.data.name.as_str(), &library) {
+        ("play" | "next", Some(library)) => {
+            track_choices(library, app.config.discord.suggestion_count, option.value).await
+        }
+        ("disco", Some(library)) => artist_choices(library, app.config.discord.suggestion_count, option.value).await,
+        ("playlist", Some(library)) => playlist_choices(library, option.value).await,
         _ => Ok(Vec::new()),
     };
     let choices = choices.unwrap_or_else(|error| {
@@ -35,10 +38,9 @@ type Choices = crate::subsonic::Result<Vec<AutocompleteChoice<'static>>>;
 const MAX_CHOICES: usize = 25;
 
 /// Albums when the text asks for one, otherwise songs (random ones while the text is empty)
-async fn track_choices(app: &App, current: &str) -> Choices {
-    let count = app.config.discord.suggestion_count;
+async fn track_choices(library: &Subsonic, count: usize, current: &str) -> Choices {
     if let Some(terms) = album_search_terms(current) {
-        let found = app.subsonic.search(&terms, SearchCounts { albums: count, ..Default::default() }).await?;
+        let found = library.search(&terms, SearchCounts { albums: count, ..Default::default() }).await?;
         return Ok(found
             .albums
             .iter()
@@ -51,22 +53,21 @@ async fn track_choices(app: &App, current: &str) -> Choices {
             .collect());
     }
     let songs = if current.is_empty() {
-        app.subsonic.random_songs(count).await?
+        library.random_songs(count).await?
     } else {
-        app.subsonic.search(current, SearchCounts { songs: count, ..Default::default() }).await?.songs
+        library.search(current, SearchCounts { songs: count, ..Default::default() }).await?.songs
     };
     Ok(songs.iter().map(song_choice).collect())
 }
 
-async fn artist_choices(app: &App, current: &str) -> Choices {
-    let counts = SearchCounts { artists: app.config.discord.suggestion_count, ..Default::default() };
-    let found = app.subsonic.search(current, counts).await?;
+async fn artist_choices(library: &Subsonic, count: usize, current: &str) -> Choices {
+    let found = library.search(current, SearchCounts { artists: count, ..Default::default() }).await?;
     Ok(found.artists.into_iter().map(|artist| choice(artist.name.clone(), artist.name)).collect())
 }
 
-async fn playlist_choices(app: &App, current: &str) -> Choices {
+async fn playlist_choices(library: &Subsonic, current: &str) -> Choices {
     let current = current.to_lowercase();
-    let playlists = app.subsonic.playlists().await?;
+    let playlists = library.playlists().await?;
     Ok(playlists
         .into_iter()
         .filter(|playlist| playlist.name.to_lowercase().contains(&current))

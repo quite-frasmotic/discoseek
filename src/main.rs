@@ -12,6 +12,7 @@ mod jammer;
 mod library_loudness;
 mod logging;
 mod player;
+mod presence;
 mod settings;
 mod sockseek;
 mod subsonic;
@@ -20,7 +21,7 @@ mod ui;
 
 use std::sync::Arc;
 
-use serenity::all::{ActivityData, Client, GatewayIntents, Token};
+use serenity::all::{Client, GatewayIntents, Token};
 
 use crate::app::App;
 use crate::config::Config;
@@ -31,18 +32,14 @@ async fn main() -> anyhow::Result<()> {
     let _log_guard = logging::init()?;
     let config = Config::from_env()?;
     let token: Token = config.discord.token.parse()?;
-    let activity = Some(config.discord.status.clone()).filter(|status| !status.is_empty()).map(ActivityData::playing);
     let app = App::new(config)?;
     check_subsonic(&app).await;
 
     let intents = GatewayIntents::GUILDS | GatewayIntents::GUILD_VOICE_STATES;
-    let mut builder = Client::builder(token, intents)
+    let builder = Client::builder(token, intents)
         .voice_manager(app.songbird.clone())
         .data(app.clone())
         .event_handler(Arc::new(Handler::default()));
-    if let Some(activity) = activity {
-        builder = builder.activity(activity);
-    }
     let mut client = builder.await?;
     tokio::spawn(shut_down_on_signal(app, client.shard_manager.get_shutdown_trigger()));
     client.start().await?;
@@ -50,8 +47,10 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Checks the bot's default library, when there is one
 async fn check_subsonic(app: &App) {
-    match app.subsonic.ping().await {
+    let Some(config) = app.config.subsonic.clone() else { return };
+    match crate::subsonic::Subsonic::new(app.http.clone(), config).ping().await {
         Ok(()) => tracing::info!("Subsonic API is online"),
         Err(error) => tracing::error!("Subsonic API is unreachable: {error}"),
     }

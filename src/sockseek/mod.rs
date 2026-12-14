@@ -4,6 +4,7 @@
 mod cache;
 mod collection;
 mod daemon;
+mod deezer;
 mod fetch;
 mod links;
 mod media;

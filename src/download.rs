@@ -1,7 +1,8 @@
 //! Sends a track's audio file, for the "Download" button and the /download command.
 //!
 //! Up to the upload limit (`DOWNLOAD_MAX_MB`, or the server's limit when that is lower) the file is posted in
-//! a new message. Larger files are uploaded to a Zipline instance as a temporary file and the link is posted.
+//! a new message. Larger files are uploaded to the server's Zipline instance (set in /settings, or the bot's
+//! default) as a temporary file and the link is posted.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -9,10 +10,11 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use regex::Regex;
-use serenity::all::CreateAttachment;
+use serenity::all::{CreateAttachment, GuildId};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::app::App;
+use crate::config::ZiplineConfig;
 use crate::track::{Track, TrackInfo};
 use crate::ui::Responder;
 
@@ -40,15 +42,23 @@ impl Drop for AudioFile {
     }
 }
 
+/// The server a file is sent to
+#[derive(Clone, Copy)]
+pub struct Destination {
+    pub guild: GuildId,
+    /// Its upload limit, which boosts raise
+    pub upload_limit: u64,
+}
+
 /// Posts the track's audio file in a new message, or a download link when it is too large
-pub async fn send_track_file(app: &App, responder: &Responder<'_>, track: &Track, upload_limit: u64) {
+pub async fn send_track_file(app: &App, responder: &Responder<'_>, track: &Track, destination: Destination) {
     responder.defer().await;
     let id = track.download_id();
     if !preparing(&id, true) {
         return responder.error("This track is already being prepared; try again in a moment.").await;
     }
-    match audio_file(app, track).await {
-        Ok(Some(file)) => send_file(app, responder, &track.info(), &file.path, upload_limit).await,
+    match audio_file(app, destination.guild, track).await {
+        Ok(Some(file)) => send_file(app, responder, &track.info(), &file.path, destination).await,
         Ok(None) => responder.error("Could not get the file for this track.").await,
         Err(error) => {
             tracing::error!("preparing the download failed: {error:#}");
@@ -64,7 +74,7 @@ fn preparing(id: &str, started: bool) -> bool {
     if started { ids.insert(id.to_owned()) } else { ids.remove(id) }
 }
 
-async fn audio_file(app: &App, track: &Track) -> anyhow::Result<Option<AudioFile>> {
+async fn audio_file(app: &App, guild: GuildId, track: &Track) -> anyhow::Result<Option<AudioFile>> {
     match track {
         Track::Fetched(song) => {
             let fetcher = app.fetcher.as_ref().ok_or_else(|| anyhow::anyhow!("sockseek is not configured"))?;
@@ -75,17 +85,18 @@ async fn audio_file(app: &App, track: &Track) -> anyhow::Result<Option<AudioFile
             let extension = if song.info.format.codec.is_empty() { "audio" } else { &song.info.format.codec };
             let path = Path::new(TEMP_DIR).join(format!("{}.{extension}", uuid::Uuid::new_v4().simple()));
             let file = AudioFile { path, temporary: true };
-            app.subsonic.download_song(&song.id, &file.path).await?;
+            let library = app.library(guild).ok_or_else(|| anyhow::anyhow!("this server has no music library"))?;
+            library.download_song(&song.id, &file.path).await?;
             Ok(Some(file))
         }
     }
 }
 
-async fn send_file(app: &App, responder: &Responder<'_>, info: &TrackInfo, path: &Path, upload_limit: u64) {
+async fn send_file(app: &App, responder: &Responder<'_>, info: &TrackInfo, path: &Path, destination: Destination) {
     let extension = path.extension().map(|extension| format!(".{}", extension.to_string_lossy())).unwrap_or_default();
     let name = file_name(info, &extension);
     let size = path.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-    if size <= upload_limit.min(app.config.download.max_bytes) {
+    if size <= destination.upload_limit.min(app.config.download.max_bytes) {
         return match tokio::fs::read(path).await {
             Ok(bytes) => {
                 responder.follow_up_with(info.heading(), Some(CreateAttachment::bytes(bytes, name)), false).await
@@ -93,10 +104,13 @@ async fn send_file(app: &App, responder: &Responder<'_>, info: &TrackInfo, path:
             Err(error) => responder.error(format!("Reading the file failed: {error}")).await,
         };
     }
-    let Some(link) = upload_to_zipline(app, path, &name).await else {
+    let Some(zipline) = app.zipline(destination.guild) else {
+        return responder.error("The file is too large for Discord, and no file host is set up in /settings.").await;
+    };
+    let Some(link) = upload_to_zipline(&app.http, &zipline, Upload { path, name: &name }).await else {
         return responder.error("The file is too large for Discord and the upload to the file host failed.").await;
     };
-    let expiry = &app.config.download.zipline_expiry;
+    let expiry = &zipline.expiry;
     let text = format!(
         "{}\n{:.1} MB is too large for Discord. Download link (expires in {expiry}): {link}",
         info.heading(),
@@ -125,13 +139,8 @@ fn upload_name(name: &str) -> String {
 
 /// Uploads a file and returns its link. The link gets a random name (spaces in the song name cannot break
 /// it) and the browser still downloads the file under the song name.
-async fn upload_to_zipline(app: &App, path: &Path, name: &str) -> Option<String> {
-    let config = &app.config.download;
-    if config.zipline_token.is_empty() {
-        tracing::error!("file upload skipped: ZIPLINE_TOKEN is not set");
-        return None;
-    }
-    match try_upload(app, path, name).await {
+async fn upload_to_zipline(http: &reqwest::Client, zipline: &ZiplineConfig, upload: Upload<'_>) -> Option<String> {
+    match try_upload(http, zipline, upload).await {
         Ok(link) => Some(link),
         Err(error) => {
             tracing::error!("Zipline upload failed: {error:#}");
@@ -140,15 +149,19 @@ async fn upload_to_zipline(app: &App, path: &Path, name: &str) -> Option<String>
     }
 }
 
-async fn try_upload(app: &App, path: &Path, name: &str) -> anyhow::Result<String> {
-    let config = &app.config.download;
-    let file = tokio::fs::File::open(path).await?;
-    let part = reqwest::multipart::Part::stream(file).file_name(upload_name(name));
-    let response = app
-        .http
-        .post(format!("{}/api/upload", config.zipline_url))
-        .header("Authorization", &config.zipline_token)
-        .header("X-Zipline-Deletes-At", &config.zipline_expiry)
+/// A file to upload, and the name it is downloaded under
+struct Upload<'a> {
+    path: &'a Path,
+    name: &'a str,
+}
+
+async fn try_upload(http: &reqwest::Client, zipline: &ZiplineConfig, upload: Upload<'_>) -> anyhow::Result<String> {
+    let file = tokio::fs::File::open(upload.path).await?;
+    let part = reqwest::multipart::Part::stream(file).file_name(upload_name(upload.name));
+    let response = http
+        .post(format!("{}/api/upload", zipline.url))
+        .header("Authorization", &zipline.token)
+        .header("X-Zipline-Deletes-At", &zipline.expiry)
         .header("X-Zipline-Format", "random")
         .header("X-Zipline-Original-Name", "true")
         .multipart(reqwest::multipart::Form::new().part("file", part))

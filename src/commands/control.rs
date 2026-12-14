@@ -1,5 +1,6 @@
 //! Commands that control playback and show the queue.
 
+use serenity::all::GuildId;
 use songbird::tracks::{PlayMode, TrackState};
 
 use super::Invocation;
@@ -79,8 +80,8 @@ pub async fn now_playing(invocation: &Invocation<'_>) -> anyhow::Result<()> {
         Some(handle) => Some(progress_line(&handle.get_info().await?, track.info().duration)),
         None => Some("Starting...".into()),
     };
-    let card = super::play::track_card(invocation.app, "Now playing".into(), track).await;
-    invocation.responder.send(TrackCard { progress, ..card }.reply()).await;
+    let card = super::play::track_card(invocation.app, invocation.guild, track).await;
+    invocation.responder.send(TrackCard { title: "Now playing".into(), progress, ..card }.reply()).await;
     Ok(())
 }
 
@@ -98,7 +99,7 @@ pub async fn download(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     let Some(track) = invocation.player().current() else {
         return invocation.refuse(NOTHING_PLAYING_MESSAGE).await;
     };
-    crate::download::send_track_file(invocation.app, &invocation.responder, &track, invocation.upload_limit()).await;
+    crate::download::send_track_file(invocation.app, &invocation.responder, &track, invocation.destination()).await;
     Ok(())
 }
 
@@ -148,9 +149,10 @@ pub async fn autoplay(invocation: &Invocation<'_>) -> anyhow::Result<()> {
 }
 
 /// The track of a download button id (see [`Track::download_id`])
-pub async fn track_of_download_id(app: &App, id: &str) -> anyhow::Result<Option<Track>> {
+pub async fn track_of_download_id(app: &App, guild: GuildId, id: &str) -> anyhow::Result<Option<Track>> {
     if let Some(song_id) = id.strip_prefix("lib:") {
-        return Ok(Some(Track::Library(app.subsonic.song(song_id).await?)));
+        let Some(library) = app.library(guild) else { return Ok(None) };
+        return Ok(Some(Track::Library(library.song(song_id).await?)));
     }
     let (Some(key), Some(fetcher)) = (id.strip_prefix("fetched:"), &app.fetcher) else { return Ok(None) };
     Ok(fetcher.song_by_key(key).await?.map(Track::Fetched))

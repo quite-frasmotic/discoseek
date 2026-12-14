@@ -3,6 +3,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use serenity::all::GuildId;
 use songbird::events::{Event, EventContext, EventHandler, TrackEvent};
 use songbird::input::Input;
 use songbird::tracks::TrackHandle;
@@ -10,8 +11,9 @@ use songbird::tracks::TrackHandle;
 use super::{AutoplayMode, Playback, Player};
 use crate::app::App;
 use crate::audio::{Decoder, SwapHandle, SwappableStream};
-use crate::library_loudness;
+use crate::library_loudness::{self, LibrarySource};
 use crate::sockseek::FetchedSong;
+use crate::subsonic::Subsonic;
 use crate::track::{LibrarySong, Track};
 
 /// A song streamed from Soulseek ends when its download makes no progress for this long
@@ -73,7 +75,7 @@ impl Player {
             self.state().playback = Playback::Idle;
             return true;
         };
-        let audio = match prepare_audio(app, &track).await {
+        let audio = match prepare_audio(app, self.guild, &track).await {
             Ok(audio) => audio,
             Err(error) => {
                 tracing::error!("preparing the audio of {} failed: {error:#}", track.info().title);
@@ -91,7 +93,10 @@ impl Player {
                 tokio::spawn(continue_from_finished_file(app.clone(), song, audio.swap, audio.from_growing_file));
             }
             Track::Library(song) if !audio.measured => {
-                tokio::spawn(continue_fully_normalised(app.clone(), song.id.clone(), audio.swap));
+                if let Some(library) = app.library(self.guild) {
+                    let source = LibrarySource { library, id: song.id.clone() };
+                    tokio::spawn(continue_fully_normalised(app.clone(), source, audio.swap));
+                }
             }
             Track::Library(_) => {}
         }
@@ -126,16 +131,16 @@ impl Player {
     /// Adds a track chosen by autoplay to the queue; false when autoplay is off or found nothing
     async fn queue_autoplay_track(&self, app: &App, previous: Option<&Track>) -> bool {
         let mode = self.autoplay();
-        if mode == AutoplayMode::None {
+        let Some(library) = app.library(self.guild).filter(|_| mode != AutoplayMode::None) else {
             return false;
-        }
+        };
         let similar = match previous {
-            Some(Track::Library(song)) if mode == AutoplayMode::Similar => similar_song(app, &song.id).await,
+            Some(Track::Library(song)) if mode == AutoplayMode::Similar => similar_song(&library, &song.id).await,
             _ => None,
         };
         let song = match similar {
             Some(song) => Some(song),
-            None => random_song(app).await,
+            None => random_song(&library).await,
         };
         let Some(song) = song else {
             self.notify("Error", Some("Failed to obtain a song for autoplay.")).await;
@@ -147,8 +152,8 @@ impl Player {
 }
 
 /// A song similar to the library song; `None` when the server knows none (it has no similarity data for it)
-async fn similar_song(app: &App, id: &str) -> Option<LibrarySong> {
-    let songs = app.subsonic.similar_songs(id, 1).await;
+async fn similar_song(library: &Subsonic, id: &str) -> Option<LibrarySong> {
+    let songs = library.similar_songs(id, 1).await;
     let songs = songs.inspect_err(|error| tracing::warn!("finding a similar song for autoplay failed: {error}"));
     let song = songs.ok()?.into_iter().next();
     if song.is_none() {
@@ -157,8 +162,8 @@ async fn similar_song(app: &App, id: &str) -> Option<LibrarySong> {
     song
 }
 
-async fn random_song(app: &App) -> Option<LibrarySong> {
-    let songs = app.subsonic.random_songs(1).await;
+async fn random_song(library: &Subsonic) -> Option<LibrarySong> {
+    let songs = library.random_songs(1).await;
     let songs = songs.inspect_err(|error| tracing::error!("finding a random song for autoplay failed: {error}"));
     songs.ok()?.into_iter().next()
 }
@@ -188,11 +193,12 @@ impl EventHandler for TrackEnded {
     }
 }
 
-async fn prepare_audio(app: &App, track: &Track) -> anyhow::Result<PreparedAudio> {
+async fn prepare_audio(app: &App, guild: GuildId, track: &Track) -> anyhow::Result<PreparedAudio> {
     let mut measured = true;
     let (decoder, from_growing_file) = match track {
         Track::Library(song) => {
-            let url = app.subsonic.stream_url(&song.id).await?;
+            let library = app.library(guild).ok_or_else(|| anyhow::anyhow!("this server has no music library"))?;
+            let url = library.stream_url(&song.id).await?;
             let loudness = app.library_loudness.get(&song.id);
             measured = loudness.is_some();
             (Decoder::url(&url, 0, app.normalizer.file_filter(loudness)), false)
@@ -262,14 +268,14 @@ fn restart_growing_file(app: &App, song: &FetchedSong, swap: &SwapHandle) {
 }
 
 /// A library song that started normalised on the fly is measured, then continues fully normalised
-async fn continue_fully_normalised(app: Arc<App>, id: String, swap: SwapHandle) {
-    let Some(loudness) = library_loudness::measure(&app, &id).await else { return };
+async fn continue_fully_normalised(app: Arc<App>, song: LibrarySource, swap: SwapHandle) {
+    let Some(loudness) = library_loudness::measure(&app, &song).await else { return };
     let Some(position) = swap.position() else { return };
-    match app.subsonic.stream_url(&id).await {
+    match song.stream_url().await {
         Ok(url) => {
             continue_with(&swap, &Decoder::url(&url, position, app.normalizer.file_filter(Some(loudness))), position)
         }
-        Err(error) => tracing::warn!("streaming library song {id} again failed: {error}"),
+        Err(error) => tracing::warn!("streaming library song {} again failed: {error}", song.id),
     }
 }
 

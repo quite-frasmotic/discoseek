@@ -40,7 +40,7 @@ A Discord music bot that seamlessly streams music from your personal music serve
 | `/wrong` | The current Soulseek song is the wrong version: play another one, shared by someone else |
 | `/jammer` | Toggle a speech jammer on a user: their voice is played back to them as they speak. The bot joins their voice channel when it is in none. Several users can be jammed at once (needs the Mute Members permission) |
 | `/join` | Join your voice channel without playing anything |
-| `/settings` | Change the bot's settings for this server (needs the Manage Server permission): show the playing track as the voice channel's status, the default autoplay mode, and users who cannot be jammed |
+| `/settings` | Change the bot's settings for this server (needs the Manage Server permission): show the playing track as the voice channel's status, the default autoplay mode, users who cannot be jammed, the server's music library (Subsonic) and its file host for large downloads (Zipline). Passwords and tokens are stored as typed in `data/guild_state.json`, and are visible while typed in the form |
 
 ---
 
@@ -63,7 +63,7 @@ A Discord music bot that seamlessly streams music from your personal music serve
 2. Click **New Application** and give it a name
 3. Navigate to the **Bot** tab and click **Add Bot**
 4. Under the TOKEN section, click **Reset Token** and copy your new token
-5. No privileged gateway intents are needed; the slash commands are registered automatically on start
+5. Optionally turn on **Server Members Intent** (Bot page): the bot's status, "Listening to <someone>", then picks from all members of its servers instead of only those it saw in voice channels. The slash commands are registered automatically on start
 6. Once the bot is running, open the invite link it logs on start to add it to your server. It asks for the `bot` and
    `applications.commands` scopes with the `View Channels`, `Send Messages`, `Embed Links`, `Connect`, `Speak` and
    `Set Voice Channel Status` permissions
@@ -95,17 +95,20 @@ All settings are read from the environment or from `data.env` (see `data.env.exa
 
 | Variable | Description | Required |
 |----------|-------------|----------|
-| `SUBSONIC_SERVER` | URL of your Subsonic server (include http/https) | Yes |
-| `SUBSONIC_USER` | Username for your Subsonic server | Yes |
-| `SUBSONIC_PASSWORD` | Password for your Subsonic server | Yes |
+| `SUBSONIC_SERVER` | URL of the default Subsonic server (include http/https), for servers that set no library in `/settings` | No |
+| `SUBSONIC_USER` | Username for the default Subsonic server | With `SUBSONIC_SERVER` |
+| `SUBSONIC_PASSWORD` | Password for the default Subsonic server | With `SUBSONIC_SERVER` |
 | `SUBSONIC_AUTH_MODE` | `token` (default, recommended) or `plaintext` | No |
 | `DISCORD_BOT_TOKEN` | Your Discord bot token | Yes |
 | `DISCORD_TEST_GUILD` | Guild ID for testing. The commands are also registered in this guild, where they update immediately (but appear twice) | No |
-| `BOT_STATUS` | Custom status message for the bot | No |
 | `BOT_SEARCH_SUGGESTION_COUNT` | Number of items in the autocomplete menu (default 5) | No |
 | `RUST_LOG` | Log filter, e.g. `debug` (default `info,serenity=warn,songbird=warn,songbird::driver::tasks::udp_rx=error`) | No |
 
 #### Soulseek / YouTube / Spotify (through the sockseek daemon)
+
+A search string is looked up on Deezer first. When it names one song exactly, only Soulseek files with that
+song's title and a length within 5 seconds of it are downloaded; when none has them, or Deezer does not know
+the song, the search string is searched as typed.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
@@ -122,9 +125,9 @@ All settings are read from the environment or from `data.env` (see `data.env.exa
 | `PLAYLIST_MAX_SONGS` | Songs added at most from a playlist or album link | `100` |
 | `PLAYLIST_IDLE_TIMEOUT_S` | A playlist is abandoned when no song finishes for this long | `300` |
 | `ARTWORK_TIMEOUT_S` | Time limit for the online artwork lookup of a song | `3` |
-| `DEEZER_API` | Artwork lookup API | `https://api.deezer.com` |
-| `SPOTAPI` | `1`: Spotify links are read from Spotify's public embed pages (no Spotify credentials needed; at most 100 tracks of a playlist); `0`: they are given to sockseek as they are | `1` |
-| `SPOTAPI_CONCURRENCY` | Tracks of a Spotify playlist that are searched at the same time | `3` |
+| `DEEZER_API` | Song and artwork lookup API | `https://api.deezer.com` |
+| `SPOTIFY_API` | `1`: Spotify links are read from Spotify's public embed pages (no Spotify credentials needed; at most 100 tracks of a playlist); `0`: they are given to sockseek as they are | `1` |
+| `SPOTIFY_API_CONCURRENCY` | Tracks of a Spotify playlist that are searched at the same time | `3` |
 
 #### Audio
 
@@ -140,8 +143,8 @@ All settings are read from the environment or from `data.env` (see `data.env.exa
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `DOWNLOAD_MAX_MB` | Larger files are uploaded to Zipline instead of Discord | `20` |
-| `ZIPLINE_URL` | Your Zipline instance | `https://ephemeral.frasmotic.io` |
-| `ZIPLINE_TOKEN` | Zipline API token (Zipline > Settings > User); without it large files cannot be sent | |
+| `ZIPLINE_URL` | The default Zipline instance, for servers that set no file host in `/settings` | |
+| `ZIPLINE_TOKEN` | Its API token (Zipline > Settings > User); without a file host large files cannot be sent | |
 | `ZIPLINE_EXPIRY` | How long an upload is kept, e.g. `1h`, `1d`, `7d` | `1d` |
 
 ### Supported Subsonic Servers

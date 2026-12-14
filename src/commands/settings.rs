@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use serenity::all::{
     ButtonStyle, ComponentInteraction, ComponentInteractionDataKind, CreateButton, CreateSelectMenu,
-    CreateSelectMenuKind, CreateSelectMenuOption, GuildId, UserId,
+    CreateSelectMenuKind, CreateSelectMenuOption, GuildId, ModalInteraction, UserId,
 };
 
-use super::Invocation;
+use super::{Invocation, connections};
 use crate::app::App;
 use crate::player::{AutoplayMode, Player};
 use crate::settings::{GuildSettings, Setting};
@@ -32,6 +32,9 @@ pub async fn change(app: &Arc<App>, responder: &Responder<'_>, component: &Compo
     let Some(guild) = component.guild_id else { return };
     let player = app.players.get(guild);
     let mut settings = player.settings();
+    if connections::open_form(responder, &settings, &component.data.custom_id).await {
+        return;
+    }
     let toggled = match &component.data.kind {
         ComponentInteractionDataKind::StringSelect { values } => {
             settings.default_autoplay = autoplay_mode(values.first().map(|value| value.as_str()));
@@ -83,10 +86,24 @@ fn autoplay_name(mode: AutoplayMode) -> &'static str {
     AUTOPLAY_MODES.into_iter().find(|(known, _)| *known == mode).map_or("None", |(_, name)| name)
 }
 
+/// Saves a submitted connection form and shows the settings with it
+pub async fn save_form(app: &Arc<App>, responder: &Responder<'_>, modal: &ModalInteraction) {
+    let Some(guild) = modal.guild_id else { return };
+    let player = app.players.get(guild);
+    match connections::save(app, modal, player.settings()).await {
+        Ok(settings) => {
+            player.set_settings(settings.clone());
+            responder.update_message(settings_reply(&settings)).await;
+        }
+        Err(reason) => responder.error(reason).await,
+    }
+}
+
 fn settings_reply(settings: &GuildSettings) -> Reply {
     let reply = Reply { ephemeral: true, ..Reply::new("Settings").description(description(settings)) };
     let reply = reply.menu(autoplay_menu(settings.default_autoplay)).menu(blacklist_menu(&settings.jammer_blacklist));
-    Setting::ALL.into_iter().fold(reply, |reply, setting| reply.button(toggle_button(setting, settings)))
+    let reply = Setting::ALL.into_iter().fold(reply, |reply, setting| reply.button(toggle_button(setting, settings)));
+    connections::buttons().into_iter().fold(reply, Reply::button)
 }
 
 fn description(settings: &GuildSettings) -> String {
@@ -103,7 +120,7 @@ fn description(settings: &GuildSettings) -> String {
         ),
         format!("**Jammer blacklist**: {blacklist}\nUsers who cannot be jammed with /jammer"),
     ];
-    toggles.chain(menus).collect::<Vec<_>>().join("\n\n")
+    toggles.chain(menus).chain(connections::describe(settings)).collect::<Vec<_>>().join("\n\n")
 }
 
 fn autoplay_menu(current: AutoplayMode) -> CreateSelectMenu<'static> {

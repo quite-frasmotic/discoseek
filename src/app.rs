@@ -7,7 +7,7 @@ use serenity::all::{ChannelId, GuildId};
 use songbird::Songbird;
 
 use crate::audio::{Normalisation, Normalizer};
-use crate::config::Config;
+use crate::config::{Config, ZiplineConfig};
 use crate::jammer::Jammers;
 use crate::library_loudness::LibraryLoudness;
 use crate::player::Players;
@@ -22,7 +22,6 @@ const STATE_FILE: &str = "data/guild_state.json";
 pub struct App {
     pub config: Config,
     pub http: reqwest::Client,
-    pub subsonic: Subsonic,
     /// `None` when sockseek is not configured
     pub fetcher: Option<Arc<Fetcher>>,
     pub normalizer: Normalizer,
@@ -42,7 +41,6 @@ impl App {
             Players::default()
         });
         Ok(Arc::new(Self {
-            subsonic: Subsonic::new(http.clone(), config.subsonic.clone()),
             config,
             http,
             fetcher,
@@ -75,6 +73,17 @@ impl App {
             _ => Normalisation::OnTheFly,
         };
         Some(state)
+    }
+
+    /// The server's music library, or the bot's default; `None` when there is neither
+    pub fn library(&self, guild: GuildId) -> Option<Subsonic> {
+        let own = self.players.get(guild).settings().library;
+        own.or_else(|| self.config.subsonic.clone()).map(|config| Subsonic::new(self.http.clone(), config))
+    }
+
+    /// The server's file host for large downloads, or the bot's default
+    pub fn zipline(&self, guild: GuildId) -> Option<ZiplineConfig> {
+        self.players.get(guild).settings().zipline.or_else(|| self.config.download.zipline.clone())
     }
 
     /// The voice channel the bot is connected to in the guild

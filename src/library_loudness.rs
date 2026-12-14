@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::app::{App, DATA_DIR};
 use crate::audio::Loudness;
 use crate::inflight::{Inflight, SharedTask};
+use crate::subsonic::Subsonic;
 
 const STORE_FILE: &str = "data/library_loudness.json";
 
@@ -50,28 +51,42 @@ impl LibraryLoudness {
     }
 }
 
+/// A song of a server's library
+#[derive(Clone)]
+pub struct LibrarySource {
+    pub library: Subsonic,
+    pub id: String,
+}
+
+impl LibrarySource {
+    pub async fn stream_url(&self) -> crate::subsonic::Result<String> {
+        self.library.stream_url(&self.id).await
+    }
+}
+
 /// Starts measuring a library song, unless it is measured or being measured
-pub fn start_measuring(app: &Arc<App>, id: &str) -> Option<SharedTask<Option<Loudness>>> {
-    if app.library_loudness.get(id).is_some() || !app.normalizer.measures() {
+pub fn start_measuring(app: &Arc<App>, song: &LibrarySource) -> Option<SharedTask<Option<Loudness>>> {
+    if app.library_loudness.get(&song.id).is_some() || !app.normalizer.measures() {
         return None;
     }
-    let (task, _) = app.library_loudness.measuring.join_or_start(id, || {
-        let (app, id) = (app.clone(), id.to_owned());
-        async move { measure_now(&app, &id).await }
+    let (task, _) = app.library_loudness.measuring.join_or_start(&song.id, || {
+        let (app, song) = (app.clone(), song.clone());
+        async move { measure_now(&app, &song).await }
     });
     Some(task)
 }
 
 /// The loudness of a library song, measured now when it is not known yet
-pub async fn measure(app: &Arc<App>, id: &str) -> Option<Loudness> {
-    match start_measuring(app, id) {
+pub async fn measure(app: &Arc<App>, song: &LibrarySource) -> Option<Loudness> {
+    match start_measuring(app, song) {
         Some(task) => task.await.flatten(),
-        None => app.library_loudness.get(id),
+        None => app.library_loudness.get(&song.id),
     }
 }
 
-async fn measure_now(app: &App, id: &str) -> Option<Loudness> {
-    let url = app.subsonic.stream_url(id).await;
+async fn measure_now(app: &App, song: &LibrarySource) -> Option<Loudness> {
+    let id = &song.id;
+    let url = song.stream_url().await;
     let url = url.inspect_err(|error| tracing::warn!("streaming library song {id} to measure it failed: {error}"));
     let measured = app.normalizer.measure(OsStr::new(&url.ok()?)).await;
     let measured = measured.inspect_err(|error| tracing::warn!("measuring library song {id} failed: {error}")).ok()?;

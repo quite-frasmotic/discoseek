@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use super::cache::{CacheMeta, SongCache};
-use super::daemon::{Daemon, Download, InputKind, Job, SearchMode, Watchers};
+use super::daemon::{Daemon, Download, Downloads, InputKind, Job, SearchMode, StreamTo, Watchers};
+use super::deezer::{Deezer, KnownSong};
 use super::media::{ArtworkFinder, Probe, cover_of};
 use super::song::SongState;
 use super::status::{FetchStatus, StatusSender};
@@ -34,6 +35,8 @@ pub struct Fetcher {
     pub(super) daemon: Arc<Daemon>,
     pub(super) settings: FetchSettings,
     cache: SongCache,
+    /// Identifies search strings, so that only files of the song are downloaded
+    deezer: Deezer,
     artwork: ArtworkFinder,
     normalizer: Normalizer,
     downloads: Inflight<Result<Option<PathBuf>>>,
@@ -41,6 +44,12 @@ pub struct Fetcher {
 }
 
 /// A song to download: its cache key, search string or link, and who watches the download
+/// A downloaded file, and its job, which keeps the file's directory until it is dropped
+struct Found {
+    download: Download,
+    job: Downloads,
+}
+
 struct SongRequest {
     key: String,
     query: String,
@@ -70,9 +79,9 @@ impl Fetcher {
                 spotify_concurrency: config.spotify_concurrency,
             },
             cache: SongCache::new(&config.cache_dir, config.cache_max_bytes),
+            deezer: Deezer { http: http.clone(), api: config.deezer_api.clone() },
             artwork: ArtworkFinder {
-                http: http.clone(),
-                deezer_api: config.deezer_api.clone(),
+                deezer: Deezer { http: http.clone(), api: config.deezer_api.clone() },
                 timeout: config.artwork_timeout,
             },
             http,
@@ -178,7 +187,7 @@ impl Fetcher {
 
     /// Downloads a song; with streaming on, returns it as soon as it can be played while it downloads
     async fn downloaded_song(self: &Arc<Self>, request: SongRequest) -> Result<Option<Arc<FetchedSong>>> {
-        let (stream_to, stream) = oneshot::channel();
+        let (stream_to, mut stream) = mpsc::channel(1);
         let stream_to = self.settings.stream.then_some(stream_to);
         let (key, query, status) = (request.key.clone(), request.query.clone(), request.status.clone());
         let (task, started) = self.downloads.join_or_start(&key, || {
@@ -191,7 +200,7 @@ impl Fetcher {
         tokio::select! {
             biased;
             downloaded = task.clone() => self.song_from_download(key, query, downloaded).await,
-            Ok(partial) = stream => Ok(Some(self.streamed_song(key, query, partial, task))),
+            Some(partial) = stream.recv() => Ok(Some(self.streamed_song(key, query, partial, task))),
         }
     }
 
@@ -295,11 +304,38 @@ impl Fetcher {
         task.await.flatten()
     }
 
-    async fn download(
-        self: Arc<Self>,
-        request: SongRequest,
-        stream_to: Option<oneshot::Sender<PathBuf>>,
-    ) -> Result<Option<PathBuf>> {
+    async fn download(self: Arc<Self>, request: SongRequest, stream_to: Option<StreamTo>) -> Result<Option<PathBuf>> {
+        let Some(Found { download, job: _job }) = self.find_download(&request, stream_to).await? else {
+            tracing::info!("nothing found for {:?}", request.query);
+            return Ok(None);
+        };
+        request.status.send_replace(FetchStatus::Storing);
+        let probe = Probe::read(&download.path).await;
+        Ok(Some(self.ingest(&request.key, &request.query, &download, &probe).await?))
+    }
+
+    /// A file of the song Deezer identifies the search string as, or else of the plain search string
+    async fn find_download(&self, request: &SongRequest, stream_to: Option<StreamTo>) -> Result<Option<Found>> {
+        let song = match request.kind {
+            InputKind::Search => self.deezer.identify(&request.query).await,
+            _ => None,
+        };
+        if let Some(song) = song {
+            if let Some(found) = self.first_download(request, Some(song.clone()), stream_to.clone()).await? {
+                return Ok(Some(found));
+            }
+            let (artist, title, length) = (&song.artist, &song.title, song.length);
+            tracing::info!("no file of {artist} - {title} lasts {length} s; searching {:?} freely", request.query);
+        }
+        self.first_download(request, None, stream_to).await
+    }
+
+    async fn first_download(
+        &self,
+        request: &SongRequest,
+        song: Option<KnownSong>,
+        stream_to: Option<StreamTo>,
+    ) -> Result<Option<Found>> {
         let job = Job {
             input: request.query.clone(),
             kind: request.kind,
@@ -308,17 +344,12 @@ impl Fetcher {
             timeout: self.settings.song_timeout,
             idle_timeout: self.settings.song_timeout,
             banned_users: self.cache.read_meta(&request.key).rejected_users,
+            song,
         };
         let watchers = Watchers { stream_to, status: Some(request.status.clone()) };
         let mut downloads = self.daemon.start(job, watchers).await?;
-        let Some(download) = downloads.recv().await else {
-            tracing::info!("nothing found for {:?}", request.query);
-            return Ok(None);
-        };
-        let download = download?;
-        request.status.send_replace(FetchStatus::Storing);
-        let probe = Probe::read(&download.path).await;
-        Ok(Some(self.ingest(&request.key, &request.query, &download, &probe).await?))
+        let download = downloads.recv().await.transpose()?;
+        Ok(download.map(|download| Found { download, job: downloads }))
     }
 
     /// Moves a downloaded file into the cache, with its artwork and metadata

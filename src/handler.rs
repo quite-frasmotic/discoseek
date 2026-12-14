@@ -20,6 +20,7 @@ const INVITE_PERMISSIONS: Permissions = Permissions::VIEW_CHANNEL
 #[derive(Default)]
 pub struct Handler {
     commands_registered: AtomicBool,
+    presence_started: AtomicBool,
 }
 
 #[serenity::async_trait]
@@ -31,6 +32,7 @@ impl EventHandler for Handler {
                 tracing::info!("logged in as {} in {} guilds", data_about_bot.user.name, data_about_bot.guilds.len());
                 tracing::info!("invite link: {}", invite_link(data_about_bot.application.id));
                 self.register_commands(&app, ctx).await;
+                self.start_presence(ctx);
             }
             FullEvent::InteractionCreate { interaction, .. } => handle_interaction(&app, ctx, interaction).await,
             FullEvent::VoiceStateUpdate { new, .. } => watch_voice_channel(app, ctx, new),
@@ -40,6 +42,13 @@ impl EventHandler for Handler {
 }
 
 impl Handler {
+    /// Starts changing the bot's status once per start (Ready comes again after reconnects)
+    fn start_presence(&self, ctx: &Context) {
+        if !self.presence_started.swap(true, Ordering::Relaxed) {
+            tokio::spawn(crate::presence::rotate(ctx.clone()));
+        }
+    }
+
     /// Registers the commands once per start: globally, and in the test guild where they update immediately
     async fn register_commands(&self, app: &App, ctx: &Context) {
         if self.commands_registered.swap(true, Ordering::Relaxed) {
@@ -69,6 +78,7 @@ async fn handle_interaction(app: &Arc<App>, ctx: &Context, interaction: &Interac
         Interaction::Command(command) => commands::run(app, ctx, command).await,
         Interaction::Autocomplete(command) => commands::autocomplete(app, ctx, command).await,
         Interaction::Component(component) => commands::run_component(app, ctx, component).await,
+        Interaction::Modal(modal) => commands::run_form(app, ctx, modal).await,
         _ => {}
     }
 }

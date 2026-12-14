@@ -51,6 +51,7 @@ pub struct SearchCounts {
     pub songs: usize,
 }
 
+#[derive(Clone)]
 pub struct Subsonic {
     http: Client,
     config: SubsonicConfig,
@@ -129,11 +130,19 @@ impl Subsonic {
         let Some(cover_id) = cover_id.filter(|id| !id.is_empty()) else {
             return PathBuf::from(crate::track::COVER_NOT_FOUND);
         };
-        let target = Path::new(COVER_CACHE_DIR).join(format!("{}.jpg", sanitize_id(cover_id)));
+        let target = Path::new(COVER_CACHE_DIR).join(format!("{}-{}.jpg", self.server_tag(), sanitize_id(cover_id)));
         if target.exists() || self.download_cover(cover_id, &target).await.is_ok() {
             return target;
         }
         PathBuf::from(crate::track::COVER_NOT_FOUND)
+    }
+
+    /// Tells apart the covers of different servers' libraries, whose ids may be the same
+    fn server_tag(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.config.server.hash(&mut hasher);
+        format!("{:08x}", hasher.finish() as u32)
     }
 
     /// The URL ffmpeg streams the song from

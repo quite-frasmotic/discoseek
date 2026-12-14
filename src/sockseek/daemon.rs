@@ -2,8 +2,8 @@
 //! 4.0.0-beta.9; the API is not stable yet).
 //!
 //! The daemon does the searching and downloading. The bot submits an "extract" job (a search string, or a
-//! Spotify/YouTube link), polls the workflow, and reads each finished file from a directory shared between the
-//! two containers (the API does not serve file content).
+//! Spotify/YouTube link) or a "song" job (a song Deezer identified), polls the workflow, and reads each
+//! finished file from a directory shared between the two containers (the API does not serve file content).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use reqwest::{Client, Method};
 use serde_json::{Map, Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use super::cache::is_audio;
+use super::deezer::KnownSong;
 use super::status::{FetchStatus, StatusSender};
 use super::{Origin, Result, SockseekError};
 use crate::config::SockseekConfig;
@@ -27,6 +28,8 @@ const JOB_PAGE_SIZE: usize = 200;
 const STREAMABLE_EXTENSIONS: [&str; 5] = ["mp3", "flac", "ogg", "opus", "wav"];
 /// sockseek writes "x.flac.incomplete" and renames it to "x.flac" when done
 const INCOMPLETE_EXTENSION: &str = "incomplete";
+/// How far, in seconds, the length of a file may be from the length of the identified song
+const LENGTH_TOLERANCE: u32 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InputKind {
@@ -52,13 +55,15 @@ pub struct Job {
     pub idle_timeout: Duration,
     /// Soulseek users whose files are not downloaded
     pub banned_users: Vec<String>,
+    /// The song the search string names: files must have its title and length
+    pub song: Option<KnownSong>,
 }
 
 /// Who learns about a job while it runs
 #[derive(Default)]
 pub struct Watchers {
     /// Receives the file being written as soon as a song starts downloading from Soulseek
-    pub stream_to: Option<oneshot::Sender<PathBuf>>,
+    pub stream_to: Option<StreamTo>,
     pub status: Option<StatusSender>,
 }
 
@@ -71,6 +76,8 @@ pub struct Download {
 }
 
 pub type Downloads = mpsc::Receiver<Result<Download>>;
+/// Where the first download that plays while it grows is handed over; the jobs of one song share it
+pub type StreamTo = mpsc::Sender<PathBuf>;
 
 pub struct Daemon {
     http: Client,
@@ -116,16 +123,7 @@ impl Daemon {
 
     async fn submit(&self, job: &Job, job_dir: &str) -> Result<String> {
         let body = json!({
-            "job": {
-                "kind": "Extract",
-                "input": job.input,
-                "inputType": match job.kind {
-                    InputKind::Search => "String",
-                    InputKind::Spotify => "Spotify",
-                    InputKind::YouTube => "YouTube",
-                },
-                "resultDownloadBehavior": { "default": "Automatic" },
-            },
+            "job": draft(job),
             "options": { "outputParentDir": job_dir, "downloadSettings": self.settings(job) },
         });
         let response = self.request(Method::POST, "/api/jobs", Some(body)).await?;
@@ -151,8 +149,16 @@ impl Daemon {
                 settings["search"]["fastSearch"] = json!(self.fast_search);
             }
         }
+        let mut necessary = Map::new();
         if !job.banned_users.is_empty() {
-            settings["search"]["necessaryCond"] = json!({ "bannedUsers": { "append": job.banned_users } });
+            necessary.insert("bannedUsers".into(), json!({ "append": job.banned_users }));
+        }
+        if job.song.is_some() {
+            necessary.insert("strictTitle".into(), json!(true));
+            necessary.insert("lengthTolerance".into(), json!(LENGTH_TOLERANCE));
+        }
+        if !necessary.is_empty() {
+            settings["search"]["necessaryCond"] = Value::Object(necessary);
         }
         settings
     }
@@ -366,11 +372,11 @@ impl Poll {
 
     /// Hands over the first download in progress that can be played while it grows
     fn offer_stream(&mut self) {
-        if self.watchers.stream_to.as_ref().is_none_or(oneshot::Sender::is_closed) {
+        if self.watchers.stream_to.as_ref().is_none_or(mpsc::Sender::is_closed) {
             return;
         }
         if let Some(partial) = partial_download(&self.job_dir) {
-            let _ = self.watchers.stream_to.take().map(|sender| sender.send(partial));
+            let _ = self.watchers.stream_to.take().map(|sender| sender.try_send(partial));
         }
     }
 
@@ -471,6 +477,28 @@ fn error_text(body: &str) -> String {
     error.chars().take(ERROR_TEXT_LIMIT).collect()
 }
 
+/// What the job looks for: the identified song, or else the input for sockseek to read
+fn draft(job: &Job) -> Value {
+    if let Some(song) = &job.song {
+        return json!({
+            "kind": "Song",
+            "songQuery": { "artist": song.artist, "title": song.title, "length": song.length },
+            "downloadBehavior": { "default": "Automatic" },
+        });
+    }
+    let input_type = match job.kind {
+        InputKind::Search => "String",
+        InputKind::Spotify => "Spotify",
+        InputKind::YouTube => "YouTube",
+    };
+    json!({
+        "kind": "Extract",
+        "input": job.input,
+        "inputType": input_type,
+        "resultDownloadBehavior": { "default": "Automatic" },
+    })
+}
+
 /// Why the daemon could not read the input, when this is the failed extract job
 fn extract_error(job: &Value) -> Option<String> {
     let failed = matches!(summary::outcome(job).as_str(), "failed" | "cancelled");
@@ -553,6 +581,7 @@ mod tests {
             timeout: Duration::ZERO,
             idle_timeout: Duration::ZERO,
             banned_users: vec!["peer".into()],
+            song: None,
         };
         let settings = daemon.settings(&job);
         assert_eq!(settings["extraction"], json!({"maxTracks": 1, "requestedMode": "Song"}));

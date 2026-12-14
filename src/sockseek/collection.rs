@@ -56,6 +56,7 @@ impl Fetcher {
             timeout: ONE_HOUR,
             idle_timeout: self.settings.playlist_idle_timeout,
             banned_users: Vec::new(),
+            song: None,
         }
     }
 

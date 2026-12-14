@@ -4,22 +4,17 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::LazyLock;
 use std::time::Duration;
 
-use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio::process::Command;
 
 use super::Origin;
+use super::deezer::{Deezer, DeezerTrack, words};
 use crate::track::{AudioFormat, TrackInfo};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
-const DEEZER_RESULTS: &str = "10";
-
-static BRACKETED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\(\[][^\)\]]*[\)\]]").unwrap());
-static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").unwrap());
 
 /// The tags and audio properties of a file
 #[derive(Default)]
@@ -171,8 +166,7 @@ pub fn cover_of(path: &Path) -> Option<PathBuf> {
 
 /// Finds the artwork of a song: embedded in its file, or else on Deezer.
 pub struct ArtworkFinder {
-    pub http: reqwest::Client,
-    pub deezer_api: String,
+    pub deezer: Deezer,
     pub timeout: Duration,
 }
 
@@ -201,13 +195,11 @@ impl ArtworkFinder {
             (Some(artist), Some(title)) => format!("artist:\"{artist}\" track:\"{title}\""),
             _ => query.to_owned(),
         };
-        let url = format!("{}/search", self.deezer_api);
-        let found: DeezerSearch =
-            self.http.get(url).query(&[("q", search.as_str()), ("limit", DEEZER_RESULTS)]).send().await?.json().await?;
-        let Some(cover_url) = matching_cover_url(&found.data, &known) else {
+        let found = self.deezer.search(&search).await?;
+        let Some(cover_url) = matching_cover_url(&found, &known) else {
             return Ok(());
         };
-        let image = self.http.get(cover_url).send().await?.error_for_status()?.bytes().await?;
+        let image = self.deezer.http.get(cover_url).send().await?.error_for_status()?.bytes().await?;
         tokio::fs::write(destination, image).await?;
         Ok(())
     }
@@ -229,36 +221,6 @@ async fn extract_cover(path: &Path, destination: &Path) -> bool {
         let _ = tokio::fs::remove_file(destination).await;
     }
     found
-}
-
-#[derive(Deserialize)]
-struct DeezerSearch {
-    #[serde(default)]
-    data: Vec<DeezerTrack>,
-}
-
-#[derive(Deserialize)]
-struct DeezerTrack {
-    title: Option<String>,
-    artist: Option<DeezerArtist>,
-    album: Option<DeezerAlbum>,
-}
-
-#[derive(Deserialize)]
-struct DeezerArtist {
-    name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct DeezerAlbum {
-    cover_big: Option<String>,
-    cover_medium: Option<String>,
-}
-
-/// The words of a text, without bracketed parts such as "(Remastered 2011)"
-fn words(text: &str) -> HashSet<String> {
-    let text = BRACKETED.replace_all(text, " ").to_lowercase();
-    WORD.find_iter(&text).map(|word| word.as_str().to_owned()).collect()
 }
 
 /// The cover of the first result whose title and artist words all occur in what is known about the song
@@ -283,6 +245,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::sockseek::deezer::{DeezerAlbum, DeezerArtist};
 
     #[test]
     fn matches_covers_by_words() {
@@ -290,6 +253,7 @@ mod tests {
             title: Some("Around the World (Radio Edit)".into()),
             artist: Some(DeezerArtist { name: Some("Daft Punk".into()) }),
             album: Some(DeezerAlbum { cover_big: Some("big".into()), cover_medium: None }),
+            duration: None,
         };
         let results = [track];
         assert_eq!(matching_cover_url(&results, &words("daft punk - around the world")), Some("big"));

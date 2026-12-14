@@ -5,11 +5,13 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use serde::{Deserialize, Serialize};
 use serenity::all::GuildId;
 
 pub struct Config {
     pub discord: DiscordConfig,
-    pub subsonic: SubsonicConfig,
+    /// The library of servers that set none in /settings
+    pub subsonic: Option<SubsonicConfig>,
     pub sockseek: Option<SockseekConfig>,
     pub loudness: LoudnessConfig,
     pub download: DownloadConfig,
@@ -18,11 +20,11 @@ pub struct Config {
 pub struct DiscordConfig {
     pub token: String,
     pub test_guild: Option<GuildId>,
-    pub status: String,
     pub suggestion_count: usize,
 }
 
-#[derive(Clone)]
+/// A Subsonic library login; servers set their own in /settings
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubsonicConfig {
     pub server: String,
     pub user: String,
@@ -30,7 +32,7 @@ pub struct SubsonicConfig {
     pub auth: AuthMode,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthMode {
     Token,
     Plaintext,
@@ -67,10 +69,21 @@ pub struct LoudnessConfig {
 
 pub struct DownloadConfig {
     pub max_bytes: u64,
-    pub zipline_url: String,
-    pub zipline_token: String,
-    pub zipline_expiry: String,
+    /// The file host of servers that set none in /settings
+    pub zipline: Option<ZiplineConfig>,
 }
+
+/// A Zipline file host for files too large for Discord; servers set their own in /settings
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZiplineConfig {
+    pub url: String,
+    pub token: String,
+    /// How long an upload is kept, e.g. "1d"
+    pub expiry: String,
+}
+
+/// How long uploads are kept when no expiry is given
+pub const DEFAULT_ZIPLINE_EXPIRY: &str = "1d";
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
@@ -90,25 +103,24 @@ impl DiscordConfig {
         Ok(Self {
             token: required("DISCORD_BOT_TOKEN")?,
             test_guild: optional::<u64>("DISCORD_TEST_GUILD")?.map(GuildId::new),
-            status: text("BOT_STATUS", ""),
             suggestion_count: number("BOT_SEARCH_SUGGESTION_COUNT", 5)?,
         })
     }
 }
 
 impl SubsonicConfig {
-    fn from_env() -> anyhow::Result<Self> {
+    /// `None` when `SUBSONIC_SERVER` is not set
+    fn from_env() -> anyhow::Result<Option<Self>> {
+        let server = base_url("SUBSONIC_SERVER", "")?;
+        if server.is_empty() {
+            return Ok(None);
+        }
         let auth = match text("SUBSONIC_AUTH_MODE", "token").as_str() {
             "token" => AuthMode::Token,
             "plaintext" => AuthMode::Plaintext,
             other => bail!("SUBSONIC_AUTH_MODE must be 'token' or 'plaintext', got {other:?}"),
         };
-        Ok(Self {
-            server: base_url("SUBSONIC_SERVER", "")?,
-            user: required("SUBSONIC_USER")?,
-            password: required("SUBSONIC_PASSWORD")?,
-            auth,
-        })
+        Ok(Some(Self { server, user: required("SUBSONIC_USER")?, password: required("SUBSONIC_PASSWORD")?, auth }))
     }
 }
 
@@ -134,8 +146,8 @@ impl SockseekConfig {
             playlist_idle_timeout: seconds("PLAYLIST_IDLE_TIMEOUT_S", 300.0)?,
             artwork_timeout: seconds("ARTWORK_TIMEOUT_S", 3.0)?,
             deezer_api: base_url("DEEZER_API", "https://api.deezer.com")?,
-            read_spotify_links: flag("SPOTAPI", true),
-            spotify_concurrency: number::<usize>("SPOTAPI_CONCURRENCY", 3)?.max(1),
+            read_spotify_links: flag("SPOTIFY_API", true),
+            spotify_concurrency: number::<usize>("SPOTIFY_API_CONCURRENCY", 3)?.max(1),
         }))
     }
 }
@@ -153,12 +165,18 @@ impl LoudnessConfig {
 
 impl DownloadConfig {
     fn from_env() -> anyhow::Result<Self> {
-        Ok(Self {
-            max_bytes: megabytes("DOWNLOAD_MAX_MB", 20.0)?,
-            zipline_url: base_url("ZIPLINE_URL", "https://ephemeral.frasmotic.io")?,
-            zipline_token: text("ZIPLINE_TOKEN", ""),
-            zipline_expiry: text("ZIPLINE_EXPIRY", "1d"),
-        })
+        Ok(Self { max_bytes: megabytes("DOWNLOAD_MAX_MB", 20.0)?, zipline: ZiplineConfig::from_env()? })
+    }
+}
+
+impl ZiplineConfig {
+    /// `None` when `ZIPLINE_URL` or `ZIPLINE_TOKEN` is not set
+    fn from_env() -> anyhow::Result<Option<Self>> {
+        let (url, token) = (base_url("ZIPLINE_URL", "")?, text("ZIPLINE_TOKEN", ""));
+        if url.is_empty() || token.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self { url, token, expiry: text("ZIPLINE_EXPIRY", DEFAULT_ZIPLINE_EXPIRY) }))
     }
 }
 

@@ -1,6 +1,7 @@
 //! The slash commands: their definitions, and running them.
 
 mod autocomplete;
+mod connections;
 mod control;
 mod definitions;
 mod jammer;
@@ -15,14 +16,15 @@ pub use voice::leave_when_alone;
 
 use std::sync::Arc;
 
-use serenity::all::{CommandInteraction, ComponentInteraction, Context, GuildId, ResolvedValue};
+use serenity::all::{CommandInteraction, ComponentInteraction, Context, GuildId, ModalInteraction, ResolvedValue};
 
 pub use autocomplete::autocomplete;
 pub use definitions::definitions;
 
 use crate::app::App;
+use crate::download::Destination;
 use crate::player::{Notifier, Player};
-use crate::subsonic::SubsonicError;
+use crate::subsonic::{Subsonic, SubsonicError};
 use crate::ui::Responder;
 
 const API_ERROR_MESSAGE: &str =
@@ -30,6 +32,8 @@ const API_ERROR_MESSAGE: &str =
 const UNKNOWN_ERROR_MESSAGE: &str =
     "An unknown error has occurred and has been logged to console. Please contact an administrator.";
 const GUILD_ONLY_MESSAGE: &str = "Commands can only be used in a server.";
+const NO_LIBRARY_MESSAGE: &str =
+    "This server has no music library: someone with Manage Server can add one in /settings.";
 /// Discord's upload limit for servers without boosts
 const BASE_UPLOAD_LIMIT: u64 = 10 * 1024 * 1024;
 
@@ -73,9 +77,23 @@ impl Invocation<'_> {
         Ok(())
     }
 
-    /// The server's upload limit, which boosts raise
-    pub fn upload_limit(&self) -> u64 {
-        upload_limit(self.ctx, self.guild)
+    /// The server's music library, or the bot's default
+    pub fn library(&self) -> Option<Subsonic> {
+        self.app.library(self.guild)
+    }
+
+    /// The music library; `None` after telling the user that the server has none
+    pub async fn require_library(&self) -> Option<Subsonic> {
+        let library = self.library();
+        if library.is_none() {
+            self.responder.error(NO_LIBRARY_MESSAGE).await;
+        }
+        library
+    }
+
+    /// This server, as the destination of a file
+    pub fn destination(&self) -> Destination {
+        Destination { guild: self.guild, upload_limit: upload_limit(self.ctx, self.guild) }
     }
 }
 
@@ -124,6 +142,14 @@ async fn dispatch(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     }
 }
 
+/// A submitted form: a connection of /settings
+pub async fn run_form(app: &Arc<App>, ctx: &Context, modal: &ModalInteraction) {
+    let responder = Responder::new(&ctx.http, modal.id, &modal.token);
+    if modal.data.custom_id.starts_with(connections::FORM_PREFIX) {
+        settings::save_form(app, &responder, modal).await;
+    }
+}
+
 /// A button or menu: "Download" on a track, or one that changes a setting
 pub async fn run_component(app: &Arc<App>, ctx: &Context, component: &ComponentInteraction) {
     let responder = Responder::new(&ctx.http, component.id, &component.token);
@@ -143,10 +169,13 @@ async fn download_button(
     responder: &Responder<'_>,
     download_id: &str,
 ) {
-    let limit = component.guild_id.map_or(BASE_UPLOAD_LIMIT, |guild| upload_limit(ctx, guild));
+    let Some(guild) = component.guild_id else {
+        return responder.error(GUILD_ONLY_MESSAGE).await;
+    };
+    let destination = Destination { guild, upload_limit: upload_limit(ctx, guild) };
     responder.defer().await;
-    match control::track_of_download_id(app, download_id).await {
-        Ok(Some(track)) => crate::download::send_track_file(app, responder, &track, limit).await,
+    match control::track_of_download_id(app, guild, download_id).await {
+        Ok(Some(track)) => crate::download::send_track_file(app, responder, &track, destination).await,
         Ok(None) => responder.error("This track is no longer available.").await,
         Err(error) => {
             tracing::error!("finding the track to download failed: {error:#}");

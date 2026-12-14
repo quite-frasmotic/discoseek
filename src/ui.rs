@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use serenity::all::{
     ButtonStyle, Colour, CreateActionRow, CreateAttachment, CreateButton, CreateComponent, CreateEmbed,
-    CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage, CreateSelectMenu,
-    EditInteractionResponse, Http, InteractionId,
+    CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage, CreateModal,
+    CreateSelectMenu, EditInteractionResponse, Http, InteractionId,
 };
 
 use crate::audio::Normalisation;
@@ -156,6 +156,14 @@ impl<'a> Responder<'a> {
 
     pub async fn error(&self, message: impl Into<String>) {
         self.send(Reply::error(message)).await;
+    }
+
+    /// Answers with a form to fill in
+    pub async fn show_form(&self, form: CreateModal<'static>) {
+        self.state.store(ANSWERED, Ordering::Relaxed);
+        if let Err(error) = CreateInteractionResponse::Modal(form).execute(self.http, self.id, self.token).await {
+            tracing::error!("opening the form failed: {error}");
+        }
     }
 
     /// Replaces the message of the button that was pressed
