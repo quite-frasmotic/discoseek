@@ -16,9 +16,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY --from=build /app/target/release/discodrome /usr/local/bin/discodrome
+COPY --from=build /app/target/release/discoseek /usr/local/bin/discoseek
 COPY resources resources
 
 STOPSIGNAL SIGTERM
 
-CMD ["discodrome"]
+CMD ["discoseek"]

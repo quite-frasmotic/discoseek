@@ -1,11 +1,11 @@
 <div align="center">
   
-# <img src="resources/discodrome.png" width="32" height="32" alt="Discodrome Icon"> Discodrome
+# <img src="resources/discoseek.png" width="32" height="32" alt="Discoseek Icon"> Discoseek
 
 ### Subsonic Compatible Discord Music Bot
 
-[![GitHub issues](https://img.shields.io/github/issues/7eventy7/discodrome.svg)](https://github.com/7eventy7/discodrome/issues)
-[![License](https://img.shields.io/github/license/7eventy7/discodrome.svg)](https://github.com/7eventy7/discodrome/blob/main/LICENSE)
+[![GitHub issues](https://img.shields.io/github/issues/quite-frasmotic/discoseek.svg)](https://github.com/quite-frasmotic/discoseek/issues)
+[![License](https://img.shields.io/github/license/quite-frasmotic/discoseek.svg)](https://github.com/quite-frasmotic/discoseek/blob/main/LICENSE)
 
 A Discord music bot that seamlessly streams music from your personal music server directly to your voice channels. Works great with Navidrome and other Subsonic-compatible music servers.
 
@@ -40,7 +40,7 @@ A Discord music bot that seamlessly streams music from your personal music serve
 - Docker running on an x64 or ARM device
 
 **For non-Docker deployment or development:**
-- Rust 1.95 or later (`cargo build --release`, the binary is `target/release/discodrome`)
+- Rust 1.95 or later (`cargo build --release`, the binary is `target/release/discoseek`)
 - CMake and a C/C++ compiler (for the Opus and TLS libraries)
 - FFmpeg (`ffmpeg` and `ffprobe`) available in PATH
 
@@ -102,7 +102,7 @@ All settings are read from the environment or from `data.env` (see `data.env.exa
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `SOCKSEEK_URL` | URL of the sockseek daemon; setting it turns these features on | |
-| `SOCKSEEK_OUTPUT_DIR` | The shared download directory, as the daemon sees it | `/data/discodrome` |
+| `SOCKSEEK_OUTPUT_DIR` | The shared download directory, as the daemon sees it | `/data/discoseek` |
 | `SOCKSEEK_OUTPUT_MOUNT` | The same directory, as the bot sees it | `/sockseek` |
 | `SOCKSEEK_POLL_S` | How often a job is checked, in seconds | `0.5` |
 | `SOCKSEEK_FAST_SEARCH` | `1`: a song search downloads the first good result instead of waiting for all results | `1` |
@@ -156,7 +156,7 @@ Contributions are welcome. This includes:
 - Submitting fixes
 - Adding new features
 
-Please check the [GitHub Issues](https://github.com/7eventy7/discodrome/issues) page before submitting new ones.
+Please check the [GitHub Issues](https://github.com/quite-frasmotic/discoseek/issues) page before submitting new ones.
 
 ---
 

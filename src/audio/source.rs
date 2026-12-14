@@ -245,7 +245,7 @@ mod tests {
     const TEST_SECONDS: u64 = 3;
 
     async fn test_file() -> Option<std::path::PathBuf> {
-        let path = std::env::temp_dir().join(format!("discodrome-swap-{}.flac", std::process::id()));
+        let path = std::env::temp_dir().join(format!("discoseek-swap-{}.flac", std::process::id()));
         let tone = format!("sine=frequency=440:duration={TEST_SECONDS}");
         let status = Command::new("ffmpeg")
             .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", &tone])

@@ -119,7 +119,7 @@ impl SockseekConfig {
         }
         Ok(Some(Self {
             url,
-            output_dir: text("SOCKSEEK_OUTPUT_DIR", "/data/discodrome").trim_end_matches('/').into(),
+            output_dir: text("SOCKSEEK_OUTPUT_DIR", "/data/discoseek").trim_end_matches('/').into(),
             output_mount: text("SOCKSEEK_OUTPUT_MOUNT", "/sockseek").trim_end_matches('/').into(),
             poll_interval: seconds("SOCKSEEK_POLL_S", 0.5)?,
             fast_search: flag("SOCKSEEK_FAST_SEARCH", true),

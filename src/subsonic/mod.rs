@@ -22,7 +22,7 @@ use crate::config::{AuthMode, SubsonicConfig};
 use crate::track::LibrarySong;
 
 const API_VERSION: &str = "1.15.0";
-const CLIENT_NAME: &str = "discodrome";
+const CLIENT_NAME: &str = "discoseek";
 const COVER_CACHE_DIR: &str = "cache/covers";
 const COVER_SIZE: u32 = 300;
 const STREAM_CHECK_TIMEOUT: Duration = Duration::from_secs(20);

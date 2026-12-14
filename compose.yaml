@@ -1,9 +1,9 @@
 services:
-  discodrome:
+  discoseek:
     image: ghcr.io/quite-frasmotic/discoseek:latest
-    container_name: discodrome
+    container_name: discoseek
     restart: unless-stopped
     env_file:
       - .env
     volumes:
-      - ${DOCKER_DATA_DIR}/sockseek/discodrome:/sockseek
+      - ${DOCKER_DATA_DIR}/sockseek/discoseek:/sockseek

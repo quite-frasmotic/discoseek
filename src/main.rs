@@ -1,4 +1,4 @@
-//! Discodrome: a Discord music bot for Subsonic music libraries, with Soulseek, YouTube and Spotify through
+//! Discoseek: a Discord music bot for Subsonic music libraries, with Soulseek, YouTube and Spotify through
 //! the sockseek daemon.
 
 mod app;
@@ -42,7 +42,7 @@ async fn main() -> anyhow::Result<()> {
     let mut client = builder.await?;
     tokio::spawn(shut_down_on_signal(app, client.shard_manager.get_shutdown_trigger()));
     client.start().await?;
-    tracing::info!("Discodrome shutdown complete");
+    tracing::info!("Discoseek shutdown complete");
     Ok(())
 }
 
