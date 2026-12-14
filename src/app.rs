@@ -7,7 +7,8 @@ use serenity::all::{ChannelId, GuildId};
 use songbird::Songbird;
 
 use crate::audio::{Normalisation, Normalizer};
-use crate::config::{Config, ZiplineConfig};
+use crate::config::Config;
+use crate::file_host::FileHost;
 use crate::jammer::Jammers;
 use crate::library_loudness::LibraryLoudness;
 use crate::player::Players;
@@ -75,15 +76,15 @@ impl App {
         Some(state)
     }
 
-    /// The server's music library, or the bot's default; `None` when there is neither
+    /// The server's music library, set in /settings
     pub fn library(&self, guild: GuildId) -> Option<Subsonic> {
-        let own = self.players.get(guild).settings().library;
-        own.or_else(|| self.config.subsonic.clone()).map(|config| Subsonic::new(self.http.clone(), config))
+        let login = self.players.get(guild).settings().library?;
+        Some(Subsonic::new(self.http.clone(), login))
     }
 
-    /// The server's file host for large downloads, or the bot's default
-    pub fn zipline(&self, guild: GuildId) -> Option<ZiplineConfig> {
-        self.players.get(guild).settings().zipline.or_else(|| self.config.download.zipline.clone())
+    /// Where the server's downloads too large for Discord are uploaded, set in /settings
+    pub fn file_host(&self, guild: GuildId) -> Option<FileHost> {
+        self.players.get(guild).settings().file_host
     }
 
     /// The voice channel the bot is connected to in the guild

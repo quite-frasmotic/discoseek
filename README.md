@@ -40,7 +40,7 @@ A Discord music bot that seamlessly streams music from your personal music serve
 | `/wrong` | The current Soulseek song is the wrong version: play another one, shared by someone else |
 | `/jammer` | Toggle a speech jammer on a user: their voice is played back to them as they speak. The bot joins their voice channel when it is in none. Several users can be jammed at once (needs the Mute Members permission) |
 | `/join` | Join your voice channel without playing anything |
-| `/settings` | Change the bot's settings for this server (needs the Manage Server permission): show the playing track as the voice channel's status, the default autoplay mode, users who cannot be jammed, the server's music library (Subsonic) and its file host for large downloads (Zipline). Passwords and tokens are stored as typed in `data/guild_state.json`, and are visible while typed in the form |
+| `/settings` | Change the bot's settings for this server (needs the Manage Server permission): show the playing track as the voice channel's status, the default autoplay mode, users who cannot be jammed, the server's music library (Subsonic) and its file host for large downloads (Zipline or Litterbox). Passwords and tokens are saved encrypted, but are visible while typed in the form |
 
 ---
 
@@ -72,8 +72,8 @@ A Discord music bot that seamlessly streams music from your personal music serve
 
 - **Discord Bot Token** — from Step 1
 - **Discord Server ID** — right-click your server icon and select **Copy ID** (requires Developer Mode enabled in Discord settings)
-- **Subsonic Server Details** — URL, username, password and auth mode for your music server
-  - Use token auth mode unless you have a good reason not to
+- **Subsonic Server Details** (optional) — URL, username and password of your music server, entered in `/settings`
+  once the bot is in your server
 
 ### Step 3 — Deploy with Docker
 
@@ -95,13 +95,10 @@ All settings are read from the environment or from `data.env` (see `data.env.exa
 
 | Variable | Description | Required |
 |----------|-------------|----------|
-| `SUBSONIC_SERVER` | URL of the default Subsonic server (include http/https), for servers that set no library in `/settings` | No |
-| `SUBSONIC_USER` | Username for the default Subsonic server | With `SUBSONIC_SERVER` |
-| `SUBSONIC_PASSWORD` | Password for the default Subsonic server | With `SUBSONIC_SERVER` |
-| `SUBSONIC_AUTH_MODE` | `token` (default, recommended) or `plaintext` | No |
 | `DISCORD_BOT_TOKEN` | Your Discord bot token | Yes |
 | `DISCORD_TEST_GUILD` | Guild ID for testing. The commands are also registered in this guild, where they update immediately (but appear twice) | No |
 | `BOT_SEARCH_SUGGESTION_COUNT` | Number of items in the autocomplete menu (default 5) | No |
+| `ENCRYPTION_KEY` | Key (64 hex characters, e.g. from `openssl rand -hex 32`) that encrypts the passwords and tokens set in `/settings`. Without it, one is generated in `data/secret.key`; keeping it out of `data/` means a copy of the data alone does not reveal them. Changing it means entering them again | No |
 | `RUST_LOG` | Log filter, e.g. `debug` (default `info,serenity=warn,songbird=warn,songbird::driver::tasks::udp_rx=error`) | No |
 
 #### Soulseek / YouTube / Spotify (through the sockseek daemon)
@@ -142,10 +139,10 @@ the song, the search string is searched as typed.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `DOWNLOAD_MAX_MB` | Larger files are uploaded to Zipline instead of Discord | `20` |
-| `ZIPLINE_URL` | The default Zipline instance, for servers that set no file host in `/settings` | |
-| `ZIPLINE_TOKEN` | Its API token (Zipline > Settings > User); without a file host large files cannot be sent | |
-| `ZIPLINE_EXPIRY` | How long an upload is kept, e.g. `1h`, `1d`, `7d` | `1d` |
+| `DOWNLOAD_MAX_MB` | Larger files are uploaded to the server's file host (set in `/settings`) instead of Discord | `20` |
+
+The file host is either your own Zipline instance (URL and API token, from Zipline > Settings > User) or
+[Litterbox](https://litterbox.catbox.moe), which needs no account and keeps files up to 1 GB for 1 to 72 hours.
 
 ### Supported Subsonic Servers
 

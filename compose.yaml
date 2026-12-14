@@ -8,3 +8,25 @@ services:
     volumes:
       - ${DOCKER_DATA_DIR}/sockseek/discoseek:/sockseek
       - ${DOCKER_DATA_DIR}/discoseek:/app/data
+
+  # Optional: the sockseek daemon, for Soulseek, YouTube and Spotify (set SOCKSEEK_URL="http://sockseek:5030").
+  # It downloads to ${DOCKER_DATA_DIR}/sockseek/discoseek, which the bot reads as /sockseek.
+  # sockseek:
+  #   image: ghcr.io/quite-frasmotic/sockseek-server:latest
+  #   container_name: sockseek
+  #   user: ${PUID?}:${PGID?}
+  #   restart: unless-stopped
+  #   environment:
+  #     SLSK_USER: ${SLSK_USER?}
+  #     SLSK_PASS: ${SLSK_PASS?}
+  #   # WARNING: the daemon API on port 5030 has no authentication. Anyone who can
+  #   # reach it controls Sockseek: only expose it on trusted networks or behind
+  #   # your own access control
+  #   command: sockseek daemon --server-ip 0.0.0.0 --no-auth -c /config/sockseek.conf
+  #   volumes:
+  #     - ./config:/config
+  #     - ${DOCKER_DATA_DIR}/sockseek:/data
+  #   ulimits:
+  #     nofile:
+  #       soft: 65536
+  #       hard: 65536

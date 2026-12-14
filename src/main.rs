@@ -6,6 +6,7 @@ mod audio;
 mod commands;
 mod config;
 mod download;
+mod file_host;
 mod handler;
 mod inflight;
 mod jammer;
@@ -13,6 +14,7 @@ mod library_loudness;
 mod logging;
 mod player;
 mod presence;
+mod secret;
 mod settings;
 mod sockseek;
 mod subsonic;
@@ -32,8 +34,8 @@ async fn main() -> anyhow::Result<()> {
     let _log_guard = logging::init()?;
     let config = Config::from_env()?;
     let token: Token = config.discord.token.parse()?;
+    secret::init()?;
     let app = App::new(config)?;
-    check_subsonic(&app).await;
 
     let intents = GatewayIntents::GUILDS | GatewayIntents::GUILD_VOICE_STATES;
     let builder = Client::builder(token, intents)
@@ -45,15 +47,6 @@ async fn main() -> anyhow::Result<()> {
     client.start().await?;
     tracing::info!("Discoseek shutdown complete");
     Ok(())
-}
-
-/// Checks the bot's default library, when there is one
-async fn check_subsonic(app: &App) {
-    let Some(config) = app.config.subsonic.clone() else { return };
-    match crate::subsonic::Subsonic::new(app.http.clone(), config).ping().await {
-        Ok(()) => tracing::info!("Subsonic API is online"),
-        Err(error) => tracing::error!("Subsonic API is unreachable: {error}"),
-    }
 }
 
 /// Saves the queues and disconnects on SIGTERM or Ctrl+C

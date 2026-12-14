@@ -3,8 +3,9 @@
 use serde::{Deserialize, Serialize};
 use serenity::all::UserId;
 
-use crate::config::{SubsonicConfig, ZiplineConfig};
+use crate::file_host::FileHost;
 use crate::player::AutoplayMode;
+use crate::subsonic::Login;
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuildSettings {
@@ -17,12 +18,11 @@ pub struct GuildSettings {
     /// Users who cannot be jammed
     #[serde(default)]
     pub jammer_blacklist: Vec<UserId>,
-    /// The server's music library; the bot's default when not set
     #[serde(default)]
-    pub library: Option<SubsonicConfig>,
-    /// The server's file host for large downloads; the bot's default when not set
+    pub library: Option<Login>,
+    /// Where downloads too large for Discord are uploaded
     #[serde(default)]
-    pub zipline: Option<ZiplineConfig>,
+    pub file_host: Option<FileHost>,
 }
 
 /// A setting that is on or off

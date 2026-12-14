@@ -10,6 +10,7 @@ use md5::{Digest, Md5};
 use rand::distr::{Alphanumeric, SampleString};
 use reqwest::{Client, Response};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
 pub use model::{Album, Playlist, SearchResults};
@@ -18,7 +19,7 @@ use model::{
     SongBody,
 };
 
-use crate::config::{AuthMode, SubsonicConfig};
+use crate::secret::Secret;
 use crate::track::LibrarySong;
 
 const API_VERSION: &str = "1.15.0";
@@ -51,14 +52,22 @@ pub struct SearchCounts {
     pub songs: usize,
 }
 
+/// A Subsonic library login, set per server in /settings
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Login {
+    pub server: String,
+    pub user: String,
+    pub password: Secret,
+}
+
 #[derive(Clone)]
 pub struct Subsonic {
     http: Client,
-    config: SubsonicConfig,
+    config: Login,
 }
 
 impl Subsonic {
-    pub fn new(http: Client, config: SubsonicConfig) -> Self {
+    pub fn new(http: Client, config: Login) -> Self {
         Self { http, config }
     }
 
@@ -193,7 +202,7 @@ impl Subsonic {
         self.http.get(url).query(&self.auth_params()).query(params)
     }
 
-    /// Token mode sends MD5(password + salt), as the Subsonic API requires; plaintext mode sends the password
+    /// Sends MD5(password + salt) as the token, as the Subsonic API requires
     fn auth_params(&self) -> Vec<(&'static str, String)> {
         let mut params = vec![
             ("u", self.config.user.clone()),
@@ -201,15 +210,10 @@ impl Subsonic {
             ("f", "json".into()),
             ("v", API_VERSION.into()),
         ];
-        match self.config.auth {
-            AuthMode::Token => {
-                let salt = Alphanumeric.sample_string(&mut rand::rng(), 16);
-                let token = Md5::digest(format!("{}{salt}", self.config.password));
-                params.push(("t", hex(&token)));
-                params.push(("s", salt));
-            }
-            AuthMode::Plaintext => params.push(("p", self.config.password.clone())),
-        }
+        let salt = Alphanumeric.sample_string(&mut rand::rng(), 16);
+        let token = Md5::digest(format!("{}{salt}", self.config.password.expose()));
+        params.push(("t", hex(&token)));
+        params.push(("s", salt));
         params
     }
 }
