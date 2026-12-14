@@ -5,8 +5,9 @@ mod feed;
 
 use std::collections::HashMap;
 use std::num::NonZeroU8;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Weak};
 
+use parking_lot::{Mutex, MutexGuard};
 use serenity::all::{GuildId, UserId};
 use songbird::driver::{DecodeConfig, DecodeMode};
 use songbird::events::context_data::VoiceTick;
@@ -106,7 +107,7 @@ impl Jammers {
     }
 
     fn guilds(&self) -> MutexGuard<'_, HashMap<GuildId, GuildVoice>> {
-        self.guilds.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.guilds.lock()
     }
 }
 

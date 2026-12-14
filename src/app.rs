@@ -16,7 +16,7 @@ use crate::sockseek::Fetcher;
 use crate::subsonic::Subsonic;
 use crate::track::Track;
 
-/// Where the bot keeps what it saves; mounted as a volume in Docker
+/// Where the bot keeps what it saves; in Docker, /app/data links to the /data volume
 pub const DATA_DIR: &str = "data";
 const STATE_FILE: &str = "data/guild_state.json";
 
@@ -37,10 +37,7 @@ impl App {
         let http = reqwest::Client::builder().build()?;
         let normalizer = Normalizer::new(config.loudness);
         let fetcher = config.sockseek.as_ref().map(|sockseek| Fetcher::new(http.clone(), sockseek, normalizer));
-        let players = Players::load(Path::new(STATE_FILE)).unwrap_or_else(|error| {
-            tracing::error!("loading the saved queues failed, starting with empty queues: {error:#}");
-            Players::default()
-        });
+        let players = load_players();
         Ok(Arc::new(Self {
             config,
             http,
@@ -56,8 +53,8 @@ impl App {
     pub fn save_state(&self) {
         let saved = std::fs::create_dir_all(DATA_DIR).map_err(anyhow::Error::from);
         match saved.and_then(|()| self.players.save(Path::new(STATE_FILE))) {
-            Ok(()) => tracing::info!("queues saved"),
-            Err(error) => tracing::error!("saving the queues failed: {error:#}"),
+            Ok(()) => tracing::info!("saved the queues and settings"),
+            Err(error) => tracing::error!("saving the queues and settings failed: {error:#}"),
         }
     }
 
@@ -100,4 +97,17 @@ impl App {
         let in_use = self.players.fetched_files();
         tokio::task::spawn_blocking(move || fetcher.evict(&in_use));
     }
+}
+
+/// The saved players; an unreadable file is kept aside rather than overwritten by the next save
+fn load_players() -> Players {
+    let path = Path::new(STATE_FILE);
+    Players::load(path).unwrap_or_else(|error| {
+        let kept = path.with_extension("json.unreadable");
+        tracing::error!("loading {STATE_FILE} failed, starting empty; it is kept as {}: {error:#}", kept.display());
+        if let Err(error) = std::fs::rename(path, &kept) {
+            tracing::error!("keeping the unreadable {STATE_FILE} aside failed: {error}");
+        }
+        Players::default()
+    })
 }

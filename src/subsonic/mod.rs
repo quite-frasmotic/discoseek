@@ -34,12 +34,19 @@ const ERROR_CONTENT_TYPES: [&str; 4] = ["text/xml", "application/xml", "applicat
 pub enum SubsonicError {
     #[error("Subsonic error {code}: {message}")]
     Api { code: i64, message: String },
+    /// Without its URL, which holds the login token
     #[error("Subsonic request failed: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(reqwest::Error),
     #[error("Subsonic refused to send song {id}: {reason}")]
     Refused { id: String, reason: String },
     #[error("writing the file failed: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl From<reqwest::Error> for SubsonicError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(error.without_url())
+    }
 }
 
 pub type Result<T> = std::result::Result<T, SubsonicError>;

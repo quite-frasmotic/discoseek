@@ -20,17 +20,14 @@ use serenity::all::{CommandInteraction, ComponentInteraction, Context, GuildId, 
 
 pub use autocomplete::autocomplete;
 pub use definitions::definitions;
+use definitions::dispatch;
 
 use crate::app::App;
 use crate::download::Destination;
 use crate::player::{Notifier, Player};
-use crate::subsonic::{Subsonic, SubsonicError};
+use crate::subsonic::Subsonic;
 use crate::ui::Responder;
 
-const API_ERROR_MESSAGE: &str =
-    "An API error has occurred and has been logged to console. Please contact an administrator.";
-const UNKNOWN_ERROR_MESSAGE: &str =
-    "An unknown error has occurred and has been logged to console. Please contact an administrator.";
 const GUILD_ONLY_MESSAGE: &str = "Commands can only be used in a server.";
 const NO_LIBRARY_MESSAGE: &str =
     "This server has no music library: someone with Manage Server can add one in /settings.";
@@ -105,40 +102,7 @@ pub async fn run(app: &Arc<App>, ctx: &Context, command: &CommandInteraction) {
     let invocation = Invocation { app, ctx, command, guild, responder };
     if let Err(error) = dispatch(&invocation).await {
         tracing::error!("command /{} failed: {error:#}", command.data.name);
-        let message = if error.is::<SubsonicError>() {
-            API_ERROR_MESSAGE.to_owned()
-        } else {
-            format!("{UNKNOWN_ERROR_MESSAGE} {error}")
-        };
-        invocation.responder.error(message).await;
-    }
-}
-
-async fn dispatch(invocation: &Invocation<'_>) -> anyhow::Result<()> {
-    match invocation.command.data.name.as_str() {
-        "play" => play::play(invocation).await,
-        "next" => play::play_next(invocation).await,
-        "disco" => play::discography(invocation).await,
-        "playlist" => play::playlist(invocation).await,
-        "pause" => control::pause(invocation).await,
-        "resume" => control::resume(invocation).await,
-        "skip" => control::skip(invocation).await,
-        "download" => control::download(invocation).await,
-        "nowplaying" => control::now_playing(invocation).await,
-        "queue" => control::show_queue(invocation).await,
-        "clear" => control::clear(invocation).await,
-        "shuffle" => control::shuffle(invocation).await,
-        "autoplay" => control::autoplay(invocation).await,
-        "wrong" => wrong::wrong(invocation).await,
-        "settings" => settings::show(invocation).await,
-        "jammer" => jammer::jammer(invocation).await,
-        "join" => voice::join(invocation).await,
-        "stop" => voice::stop(invocation).await,
-        "replay" => control::replay(invocation).await,
-        "move" => queue::move_track(invocation).await,
-        "remove" => queue::remove(invocation).await,
-        "history" => queue::history(invocation).await,
-        other => anyhow::bail!("unknown command /{other}"),
+        invocation.responder.error(format!("Something went wrong: {error}")).await;
     }
 }
 
@@ -179,7 +143,7 @@ async fn download_button(
         Ok(None) => responder.error("This track is no longer available.").await,
         Err(error) => {
             tracing::error!("finding the track to download failed: {error:#}");
-            responder.error(API_ERROR_MESSAGE).await;
+            responder.error(format!("Finding the track failed: {error}")).await;
         }
     }
 }

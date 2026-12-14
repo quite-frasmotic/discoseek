@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde::{Deserialize, Deserializer};
 use tokio::process::Command;
 
 use super::Origin;
@@ -69,58 +68,107 @@ impl Probe {
     }
 
     fn from_json(probed: ProbeJson) -> Self {
-        let stream = probed.streams.into_iter().find(is_audio).unwrap_or_default();
+        let stream = probed.streams.into_iter().find(ProbedStream::is_audio).unwrap_or_default();
         let container = probed.format;
-        let tags = merged_tags(&stream, &container);
+        let tags: HashMap<String, String> = [&stream.tags, &container.tags]
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (key.to_lowercase(), value.clone()))
+            .collect();
         let tag = |name: &str| tags.get(name).cloned();
         Self {
             artist: tag("artist").or_else(|| tag("album_artist")),
             title: tag("title"),
             album: tag("album"),
             album_position: album_position(tag("disc").as_deref(), tag("track").as_deref()),
-            duration: number(&container, "duration").or_else(|| number(&stream, "duration")).unwrap_or(0.0) as u32,
+            duration: container.duration.or(stream.duration).unwrap_or(0.0) as u32,
             format: AudioFormat {
-                codec: codec_name(text(&stream, "codec_name")),
-                bitrate: (number(&stream, "bit_rate").or_else(|| number(&container, "bit_rate")).unwrap_or(0.0)
-                    / 1000.0) as u32,
-                bit_depth: [number(&stream, "bits_per_raw_sample"), number(&stream, "bits_per_sample")]
+                codec: codec_name(&stream.codec_name),
+                bitrate: (stream.bit_rate.or(container.bit_rate).unwrap_or(0.0) / 1000.0) as u32,
+                bit_depth: [stream.bits_per_raw_sample, stream.bits_per_sample]
                     .into_iter()
                     .flatten()
                     .find(|depth| *depth > 0.0)
                     .unwrap_or(0.0) as u32,
-                sampling_rate: number(&stream, "sample_rate").unwrap_or(0.0) as u32,
-                channels: number(&stream, "channels").unwrap_or(0.0) as u32,
-                size: number(&container, "size").unwrap_or(0.0) as u64,
+                sampling_rate: stream.sample_rate.unwrap_or(0.0) as u32,
+                channels: stream.channels.unwrap_or(0.0) as u32,
+                size: container.size.unwrap_or(0.0) as u64,
             },
         }
     }
 }
 
+/// What ffprobe prints; it gives most numbers as text
 #[derive(Deserialize)]
 struct ProbeJson {
     #[serde(default)]
-    streams: Vec<Map<String, Value>>,
+    streams: Vec<ProbedStream>,
     #[serde(default)]
-    format: Map<String, Value>,
+    format: ProbedContainer,
 }
 
 impl ProbeJson {
     fn has_audio(&self) -> bool {
-        self.streams.iter().any(is_audio)
+        self.streams.iter().any(ProbedStream::is_audio)
     }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ProbedStream {
+    codec_type: String,
+    codec_name: String,
+    #[serde(deserialize_with = "number")]
+    duration: Option<f64>,
+    #[serde(deserialize_with = "number")]
+    bit_rate: Option<f64>,
+    #[serde(deserialize_with = "number")]
+    bits_per_raw_sample: Option<f64>,
+    #[serde(deserialize_with = "number")]
+    bits_per_sample: Option<f64>,
+    #[serde(deserialize_with = "number")]
+    sample_rate: Option<f64>,
+    #[serde(deserialize_with = "number")]
+    channels: Option<f64>,
+    tags: HashMap<String, String>,
+}
+
+impl ProbedStream {
+    fn is_audio(&self) -> bool {
+        self.codec_type == "audio"
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ProbedContainer {
+    #[serde(deserialize_with = "number")]
+    duration: Option<f64>,
+    #[serde(deserialize_with = "number")]
+    bit_rate: Option<f64>,
+    #[serde(deserialize_with = "number")]
+    size: Option<f64>,
+    tags: HashMap<String, String>,
+}
+
+/// A number given as a number or as text ("N/A" and the like read as none)
+fn number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumberOrText {
+        Number(f64),
+        Text(String),
+    }
+    Ok(match Option::<NumberOrText>::deserialize(deserializer)? {
+        Some(NumberOrText::Number(number)) => Some(number),
+        Some(NumberOrText::Text(text)) => text.parse().ok(),
+        None => None,
+    })
 }
 
 fn unreadable(path: &Path, reason: &str) -> Probe {
     tracing::warn!("cannot read the audio of {}: {reason}", path.display());
     Probe::default()
-}
-
-fn is_audio(stream: &Map<String, Value>) -> bool {
-    text(stream, "codec_type") == "audio"
-}
-
-fn text<'a>(object: &'a Map<String, Value>, name: &str) -> &'a str {
-    object.get(name).and_then(Value::as_str).unwrap_or("")
 }
 
 /// Tracks of disc 2 come after those of disc 1; tags read "3" or "3/12"
@@ -130,23 +178,6 @@ fn album_position(disc: Option<&str>, track: Option<&str>) -> Option<u32> {
     let track = leading_number(track?)?;
     let disc = disc.and_then(leading_number).unwrap_or(1);
     Some(disc * TRACKS_PER_DISC + track)
-}
-
-fn number(object: &Map<String, Value>, name: &str) -> Option<f64> {
-    match object.get(name)? {
-        Value::Number(number) => number.as_f64(),
-        Value::String(text) => text.parse().ok(),
-        _ => None,
-    }
-}
-
-fn merged_tags(stream: &Map<String, Value>, container: &Map<String, Value>) -> HashMap<String, String> {
-    [stream, container]
-        .into_iter()
-        .filter_map(|object| object.get("tags")?.as_object())
-        .flat_map(|tags| tags.iter())
-        .filter_map(|(key, value)| Some((key.to_lowercase(), value.as_str()?.to_owned())))
-        .collect()
 }
 
 fn codec_name(codec: &str) -> String {
@@ -263,11 +294,23 @@ mod tests {
     #[test]
     fn reads_streams_with_missing_fields() {
         let probed: ProbeJson = serde_json::from_value(serde_json::json!({
-            "streams": [{"codec_type": "video"}, {"codec_type": "audio", "sample_rate": "44100"}],
+            "streams": [
+                {"codec_type": "video"},
+                {
+                    "codec_type": "audio",
+                    "sample_rate": "44100",
+                    "channels": 2,
+                    "bit_rate": "N/A",
+                    "tags": {"TITLE": "t"},
+                },
+            ],
+            "format": {"bit_rate": "320000", "tags": {"Artist": "a"}},
         }))
         .unwrap();
         let probe = Probe::from_json(probed);
         assert_eq!((probe.format.codec.as_str(), probe.format.sampling_rate), ("", 44100));
+        assert_eq!((probe.format.channels, probe.format.bitrate), (2, 320));
+        assert_eq!((probe.artist.as_deref(), probe.title.as_deref()), (Some("a"), Some("t")));
     }
 
     #[tokio::test]

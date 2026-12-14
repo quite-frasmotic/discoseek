@@ -47,6 +47,7 @@ pub async fn change(app: &Arc<App>, responder: &Responder<'_>, component: &Compo
         _ => toggle(&mut settings, &component.data.custom_id),
     };
     player.set_settings(settings.clone());
+    app.save_state();
     responder.update_message(settings_reply(&settings)).await;
     if toggled == Some(Setting::VoiceStatus) {
         apply_voice_status(app, &player, settings.voice_status).await;
@@ -93,6 +94,7 @@ pub async fn save_form(app: &Arc<App>, responder: &Responder<'_>, modal: &ModalI
     match connections::save(app, modal, player.settings()).await {
         Ok(settings) => {
             player.set_settings(settings.clone());
+            app.save_state();
             responder.update_message(settings_reply(&settings)).await;
         }
         Err(reason) => responder.error(reason).await,

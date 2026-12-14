@@ -2,10 +2,10 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Mutex;
 
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
+use parking_lot::Mutex;
 
 /// The result of a shared task; `None` when the task panicked.
 pub type SharedTask<T> = Shared<BoxFuture<'static, Option<T>>>;
@@ -20,7 +20,7 @@ impl<T: Clone + Send + Sync + 'static> Inflight<T> {
     }
 
     pub fn is_running(&self, key: &str) -> bool {
-        let tasks = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tasks = self.tasks.lock();
         tasks.get(key).is_some_and(|task| task.peek().is_none())
     }
 
@@ -30,7 +30,7 @@ impl<T: Clone + Send + Sync + 'static> Inflight<T> {
     where
         F: Future<Output = T> + Send + 'static,
     {
-        let mut tasks = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut tasks = self.tasks.lock();
         tasks.retain(|_, task| task.peek().is_none());
         if let Some(task) = tasks.get(key) {
             return (task.clone(), false);

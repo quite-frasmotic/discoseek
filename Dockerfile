@@ -20,6 +20,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+# The bot saves to data/ in its working folder; the volume is mounted at /data
+RUN mkdir /data && ln -s /data /app/data
 COPY --from=build /app/target/release/discoseek /usr/local/bin/discoseek
 COPY resources resources
 

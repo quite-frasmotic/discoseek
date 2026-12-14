@@ -4,12 +4,13 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use crate::app::{App, DATA_DIR};
 use crate::audio::Loudness;
 use crate::inflight::{Inflight, SharedTask};
 use crate::subsonic::Subsonic;
+use parking_lot::{Mutex, MutexGuard};
 
 const STORE_FILE: &str = "data/library_loudness.json";
 
@@ -47,7 +48,7 @@ impl LibraryLoudness {
     }
 
     fn measured(&self) -> MutexGuard<'_, HashMap<String, Loudness>> {
-        self.measured.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.measured.lock()
     }
 }
 

@@ -7,10 +7,11 @@ use std::io;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use songbird::input::Input;
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::process::{Child, ChildStdout, Command};
@@ -109,11 +110,11 @@ struct SwapSlot {
 
 impl SwapSlot {
     fn has_pending(&self) -> bool {
-        lock(&self.pending).is_some()
+        self.pending.lock().is_some()
     }
 
     fn wake(&self) {
-        if let Some(waker) = lock(&self.waiting).take() {
+        if let Some(waker) = self.waiting.lock().take() {
             waker.wake();
         }
     }
@@ -133,7 +134,7 @@ impl SwapHandle {
     /// [`Self::position`]); the part that was played meanwhile is skipped. False when the song is over.
     pub fn swap(&self, stream: FfmpegStream, start: u64) -> bool {
         let Some(slot) = self.0.upgrade() else { return false };
-        *lock(&slot.pending) = Some(Replacement { stream, start });
+        *slot.pending.lock() = Some(Replacement { stream, start });
         slot.wake();
         true
     }
@@ -176,7 +177,7 @@ impl SwappableStream {
     }
 
     fn take_pending(&mut self) {
-        let pending = lock(&self.slot.pending).take();
+        let pending = self.slot.pending.lock().take();
         if pending.is_some() {
             self.next = pending;
         }
@@ -189,7 +190,7 @@ impl SwappableStream {
         if !slot.holding_end.load(Ordering::Relaxed) {
             return Poll::Ready(slot.has_pending());
         }
-        *lock(&slot.waiting) = Some(cx.waker().clone());
+        *slot.waiting.lock() = Some(cx.waker().clone());
         if slot.has_pending() || !slot.holding_end.load(Ordering::Relaxed) {
             return Poll::Ready(slot.has_pending());
         }
@@ -274,10 +275,6 @@ fn seek_options(start: u64) -> [String; 2] {
     ["-ss".into(), format!("{seconds:.6}")]
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 #[cfg(test)]
 mod tests {
     use tokio::io::AsyncReadExt;
@@ -312,7 +309,7 @@ mod tests {
 
         let total = (start.len() + rest.len()) as u64;
         assert!(total.abs_diff(TEST_SECONDS * BYTES_PER_SECOND) < BYTES_PER_FRAME * 64, "decoded {total} bytes");
-        assert!(stream.slot.pending.lock().unwrap().is_none(), "the replacement was not taken");
+        assert!(stream.slot.pending.lock().is_none(), "the replacement was not taken");
         assert!(stream.next.is_none(), "the replacement was not used");
     }
 

@@ -1,8 +1,8 @@
 //! A song fetched from Soulseek or YouTube, which lives in the local cache.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
 
+use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -130,7 +130,7 @@ impl FetchedSong {
     }
 
     fn state(&self) -> MutexGuard<'_, SongState> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state.lock()
     }
 }
 

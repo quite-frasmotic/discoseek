@@ -1,6 +1,7 @@
 //! Songs that are not in the library, fetched through the sockseek daemon: Soulseek first, then YouTube
 //! (the daemon's yt-dlp fallback). Spotify links are read here and searched as "Artist - Title".
 
+mod api;
 mod cache;
 mod collection;
 mod daemon;

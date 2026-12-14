@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
 
+use parking_lot::Mutex;
 use serenity::all::{
     ButtonStyle, Colour, CreateActionRow, CreateAttachment, CreateButton, CreateComponent, CreateEmbed,
     CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage, CreateModal,
@@ -94,22 +94,44 @@ impl Reply {
     }
 }
 
-const UNANSWERED: u8 = 0;
-/// The answer shows that the bot is thinking, or a status, until the reply replaces it
-const DEFERRED: u8 = 1;
-const ANSWERED: u8 = 2;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    None,
+    /// The answer shows that the bot is thinking, or a status, until the reply replaces it
+    Deferred,
+    Sent,
+}
 
 /// Answers an interaction, or follows it up once it was answered
 pub struct Responder<'a> {
     http: &'a Http,
     id: InteractionId,
     token: &'a str,
-    state: AtomicU8,
+    answer: Mutex<Answer>,
 }
 
 impl<'a> Responder<'a> {
     pub fn new(http: &'a Http, id: InteractionId, token: &'a str) -> Self {
-        Self { http, id, token, state: AtomicU8::new(UNANSWERED) }
+        Self { http, id, token, answer: Mutex::new(Answer::None) }
+    }
+
+    fn answer(&self) -> Answer {
+        *self.answer.lock()
+    }
+
+    /// Marks the interaction as deferred; false when it was already answered
+    fn start_deferring(&self) -> bool {
+        let mut answer = self.answer.lock();
+        let unanswered = *answer == Answer::None;
+        if unanswered {
+            *answer = Answer::Deferred;
+        }
+        unanswered
+    }
+
+    /// Records how the interaction is answered now; returns how it was answered before
+    fn set_answer(&self, answer: Answer) -> Answer {
+        std::mem::replace(&mut *self.answer.lock(), answer)
     }
 
     /// Shows that the bot is thinking: fetching a song can take over a minute
@@ -123,7 +145,7 @@ impl<'a> Responder<'a> {
     }
 
     async fn defer_as(&self, message: CreateInteractionResponseMessage<'_>) {
-        if self.state.compare_exchange(UNANSWERED, DEFERRED, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        if !self.start_deferring() {
             return;
         }
         let defer = CreateInteractionResponse::Defer(message);
@@ -134,7 +156,7 @@ impl<'a> Responder<'a> {
 
     /// Shows what the bot is doing in the deferred answer, until the reply replaces it
     pub async fn show_status(&self, title: &str, status: &str) {
-        if self.state.load(Ordering::Relaxed) != DEFERRED {
+        if self.answer() != Answer::Deferred {
             return;
         }
         let message = EditInteractionResponse::new().embed(embed(title, Some(status)));
@@ -144,10 +166,10 @@ impl<'a> Responder<'a> {
     }
 
     pub async fn send(&self, reply: Reply) {
-        let result = match self.state.swap(ANSWERED, Ordering::Relaxed) {
-            UNANSWERED => self.respond(&reply).await,
-            DEFERRED => edit_answer(self.http, self.token, &reply).await,
-            _ => self.follow_up(&reply).await,
+        let result = match self.set_answer(Answer::Sent) {
+            Answer::None => self.respond(&reply).await,
+            Answer::Deferred => edit_answer(self.http, self.token, &reply).await,
+            Answer::Sent => self.follow_up(&reply).await,
         };
         if let Err(error) = result {
             tracing::error!("sending the message {:?} failed: {error}", reply.title);
@@ -160,7 +182,7 @@ impl<'a> Responder<'a> {
 
     /// Answers with a form to fill in
     pub async fn show_form(&self, form: CreateModal<'static>) {
-        self.state.store(ANSWERED, Ordering::Relaxed);
+        self.set_answer(Answer::Sent);
         if let Err(error) = CreateInteractionResponse::Modal(form).execute(self.http, self.id, self.token).await {
             tracing::error!("opening the form failed: {error}");
         }
@@ -168,7 +190,7 @@ impl<'a> Responder<'a> {
 
     /// Replaces the message of the button that was pressed
     pub async fn update_message(&self, reply: Reply) {
-        self.state.store(ANSWERED, Ordering::Relaxed);
+        self.set_answer(Answer::Sent);
         let (embed, _) = reply.parts().await;
         let message = CreateInteractionResponseMessage::new().embed(embed).components(reply.components());
         let update = CreateInteractionResponse::UpdateMessage(message);

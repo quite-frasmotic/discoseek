@@ -790,6 +790,7 @@ dependencies = [
  "dotenvy",
  "futures",
  "md-5",
+ "parking_lot 0.13.0",
  "rand 0.9.5",
  "regex",
  "reqwest",

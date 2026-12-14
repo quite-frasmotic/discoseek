@@ -7,7 +7,7 @@ services:
       - .env
     volumes:
       - ${DOCKER_DATA_DIR}/sockseek/discoseek:/sockseek
-      - ${DOCKER_DATA_DIR}/discoseek:/app/data
+      - ${DOCKER_DATA_DIR}/discoseek:/data
 
   # Optional: the sockseek daemon, for Soulseek, YouTube and Spotify (set SOCKSEEK_URL="http://sockseek:5030").
   # It downloads to ${DOCKER_DATA_DIR}/sockseek/discoseek, which the bot reads as /sockseek.

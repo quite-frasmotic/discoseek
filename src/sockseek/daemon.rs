@@ -10,9 +10,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, Method};
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
+use super::api::{
+    ActivityPhase, DownloadSource, ErrorBody, JobDetail, JobKind, JobSummary, LifecycleState, Outcome, Page,
+    SongPayload, WorkflowDetail, WorkflowState,
+};
 use super::cache::is_audio;
 use super::deezer::KnownSong;
 use super::status::{FetchStatus, StatusSender};
@@ -126,11 +131,8 @@ impl Daemon {
             "job": draft(job),
             "options": { "outputParentDir": job_dir, "downloadSettings": self.settings(job) },
         });
-        let response = self.request(Method::POST, "/api/jobs", Some(body)).await?;
-        response["display"]["workflowid"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| SockseekError::new("the sockseek daemon did not return a workflow id"))
+        let created: JobSummary = self.request(Method::POST, "/api/jobs", Some(body)).await?;
+        Ok(created.display.workflow_id)
     }
 
     /// The job's download settings, over the daemon's own
@@ -164,7 +166,7 @@ impl Daemon {
     }
 
     /// All jobs of a workflow
-    async fn workflow_jobs(&self, workflow_id: &str) -> Result<Vec<Value>> {
+    async fn workflow_jobs(&self, workflow_id: &str) -> Result<Vec<JobSummary>> {
         let mut jobs = Vec::new();
         let mut cursor = String::new();
         loop {
@@ -172,18 +174,24 @@ impl Daemon {
                 "/api/jobs?workflowId={workflow_id}&includeAll=true&limit={JOB_PAGE_SIZE}{}",
                 if cursor.is_empty() { String::new() } else { format!("&cursor={cursor}") }
             );
-            let mut page = self.request(Method::GET, &path, None).await?;
-            jobs.extend(page["items"].as_array_mut().map(std::mem::take).unwrap_or_default());
-            match page["nextcursor"].as_str() {
-                Some(next) if !next.is_empty() => {
-                    cursor = url::form_urlencoded::byte_serialize(next.as_bytes()).collect()
-                }
-                _ => return Ok(jobs),
+            let page: Page = self.request(Method::GET, &path, None).await?;
+            jobs.extend(page.items);
+            match page.next_cursor.filter(|next| !next.is_empty()) {
+                Some(next) => cursor = url::form_urlencoded::byte_serialize(next.as_bytes()).collect(),
+                None => return Ok(jobs),
             }
         }
     }
 
-    async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+    async fn request<T: DeserializeOwned>(&self, method: Method, path: &str, body: Option<Value>) -> Result<T> {
+        let text = self.send(method, path, body).await?;
+        serde_json::from_str(&text).map_err(|error| {
+            SockseekError::new(format!("the sockseek daemon gave an unexpected answer to {path}: {error}"))
+        })
+    }
+
+    /// The body of the daemon's answer
+    async fn send(&self, method: Method, path: &str, body: Option<Value>) -> Result<String> {
         let mut request = self.http.request(method, format!("{}{path}", self.url)).timeout(REQUEST_TIMEOUT);
         if let Some(key) = &self.api_key {
             request = request.header("X-API-Key", key);
@@ -201,7 +209,7 @@ impl Daemon {
                 error_text(&text)
             )));
         }
-        Ok(serde_json::from_str(&text).map(lower_keys).unwrap_or(Value::Null))
+        Ok(text)
     }
 
     fn unreachable(&self, error: &reqwest::Error) -> SockseekError {
@@ -224,22 +232,21 @@ impl Daemon {
     }
 
     async fn cancel(&self, workflow_id: &str) {
-        if let Err(error) = self.request(Method::POST, &format!("/api/workflows/{workflow_id}/cancel"), None).await {
+        if let Err(error) = self.send(Method::POST, &format!("/api/workflows/{workflow_id}/cancel"), None).await {
             tracing::debug!("cancelling workflow {workflow_id} failed: {error}");
         }
     }
 
     /// The downloaded file of a finished song job, or `None` when it found nothing
-    async fn song_result(&self, job: &Value) -> Result<Option<Download>> {
-        let outcome = summary::outcome(job);
-        if !matches!(outcome.as_str(), "succeeded" | "partialsuccess") {
-            let reason = summary::failure(job).unwrap_or_default();
-            tracing::info!("sockseek song job ended without a download ({outcome}): {reason}");
+    async fn song_result(&self, job: &JobSummary) -> Result<Option<Download>> {
+        let outcome = job.lifecycle.terminal_outcome;
+        if !matches!(outcome, Outcome::Succeeded | Outcome::PartialSuccess) {
+            let reason = job.lifecycle.failure_message.as_deref().unwrap_or_default();
+            tracing::info!("sockseek song job ended without a download ({outcome:?}): {reason}");
             return Ok(None);
         }
-        let detail = self.job_detail(job).await?;
-        let payload = &detail["payload"];
-        let Some(daemon_path) = payload["file"]["downloadpath"].as_str().filter(|path| !path.is_empty()) else {
+        let payload = self.song_payload(job).await?;
+        let Some(daemon_path) = payload.file.download_path.as_deref().filter(|path| !path.is_empty()) else {
             return Ok(None);
         };
         let path = self.to_local(daemon_path)?;
@@ -251,37 +258,40 @@ impl Daemon {
             )));
         }
         let origin =
-            if enum_value(&payload["downloadsource"]) == "fallback" { Origin::YouTube } else { Origin::Soulseek };
-        let user = peer_username(payload).filter(|_| origin == Origin::Soulseek);
+            if payload.download_source == DownloadSource::Fallback { Origin::YouTube } else { Origin::Soulseek };
+        let user = payload.peer_username().filter(|_| origin == Origin::Soulseek);
         Ok(Some(Download { path, origin, user }))
     }
 
-    async fn job_detail(&self, job: &Value) -> Result<Value> {
-        self.request(Method::GET, &format!("/api/jobs/{}", summary::id(job)), None).await
+    async fn song_payload(&self, job: &JobSummary) -> Result<SongPayload> {
+        let detail: JobDetail = self.request(Method::GET, &format!("/api/jobs/{}", job.job_id), None).await?;
+        Ok(detail.payload.unwrap_or_default())
     }
 
     /// What the song job is doing; `None` when it is not running
-    async fn song_status(&self, job: &Value) -> Option<FetchStatus> {
-        let status = match summary::phase(job).as_str() {
-            "waitingforsearchconcurrency" | "searchratelimited" | "searching" | "processingsearchresults" => {
-                FetchStatus::Searching { results: count(&job["discovery"]["rawresultcount"]) }
+    async fn song_status(&self, job: &JobSummary) -> Option<FetchStatus> {
+        use ActivityPhase as Phase;
+        let status = match job.lifecycle.activity_phase {
+            Phase::WaitingForSearchConcurrency
+            | Phase::SearchRateLimited
+            | Phase::Searching
+            | Phase::ProcessingSearchResults => {
+                FetchStatus::Searching { results: job.discovery.raw_result_count.unwrap_or(0) }
             }
-            "downloading" => self.download_status(job).await,
-            "runningfallback" | "searchingfallback" | "downloadingfallback" | "processingfallback" => {
-                FetchStatus::YouTube
-            }
-            "organizing" | "runningoncomplete" => FetchStatus::Storing,
-            _ => return None,
+            Phase::Downloading => self.download_status(job).await,
+            Phase::RunningFallback
+            | Phase::SearchingFallback
+            | Phase::DownloadingFallback
+            | Phase::ProcessingFallback => FetchStatus::YouTube,
+            Phase::Organizing | Phase::RunningOnComplete => FetchStatus::Storing,
+            Phase::Other => return None,
         };
         Some(status)
     }
 
-    async fn download_status(&self, job: &Value) -> FetchStatus {
-        let Ok(detail) = self.job_detail(job).await else {
-            return FetchStatus::Downloading { user: None, percent: None };
-        };
-        let payload = &detail["payload"];
-        FetchStatus::Downloading { user: peer_username(payload), percent: payload["file"]["progresspercent"].as_f64() }
+    async fn download_status(&self, job: &JobSummary) -> FetchStatus {
+        let payload = self.song_payload(job).await.unwrap_or_default();
+        FetchStatus::Downloading { user: payload.peer_username(), percent: payload.file.progress_percent }
     }
 }
 
@@ -318,9 +328,9 @@ impl Poll {
 
     async fn poll(&mut self, progress: &mut Progress, collect_folder: bool) -> Result<()> {
         loop {
-            let workflow =
-                self.daemon.request(Method::GET, &format!("/api/workflows/{}", self.workflow_id), None).await?;
-            let finished = enum_value(&workflow["summary"]["state"]) != "active";
+            let path = format!("/api/workflows/{}", self.workflow_id);
+            let workflow: WorkflowDetail = self.daemon.request(Method::GET, &path, None).await?;
+            let finished = workflow.summary.state != WorkflowState::Active;
             let jobs = self.daemon.workflow_jobs(&self.workflow_id).await?;
             self.offer_stream();
             self.report_status(&jobs).await;
@@ -340,10 +350,10 @@ impl Poll {
         }
     }
 
-    async fn send_song_results(&mut self, jobs: &[Value], progress: &mut Progress) -> Result<()> {
-        for job in jobs.iter().filter(|job| summary::state(job) == "terminal") {
+    async fn send_song_results(&mut self, jobs: &[JobSummary], progress: &mut Progress) -> Result<()> {
+        for job in jobs.iter().filter(|job| job.lifecycle.lifecycle_state == LifecycleState::Terminal) {
             progress.extract_error = progress.extract_error.take().or_else(|| extract_error(job));
-            if summary::kind(job) != "song" || !progress.seen_jobs.insert(summary::id(job).to_owned()) {
+            if job.display.kind != JobKind::Song || !progress.seen_jobs.insert(job.job_id.clone()) {
                 continue;
             }
             self.deadline.progress();
@@ -381,9 +391,11 @@ impl Poll {
     }
 
     /// Tells the status watcher what the running song job does
-    async fn report_status(&self, jobs: &[Value]) {
+    async fn report_status(&self, jobs: &[JobSummary]) {
         let Some(status) = &self.watchers.status else { return };
-        let running = |job: &&Value| summary::kind(job) == "song" && summary::state(job) == "running";
+        let running = |job: &&JobSummary| {
+            job.display.kind == JobKind::Song && job.lifecycle.lifecycle_state == LifecycleState::Running
+        };
         let Some(job) = jobs.iter().find(running) else { return };
         if let Some(current) = self.daemon.song_status(job).await {
             status.send_if_modified(|shown| std::mem::replace(shown, current.clone()) != current);
@@ -414,66 +426,8 @@ impl Deadline {
     }
 }
 
-/// Lower-cases all JSON keys so the code does not depend on the daemon's casing
-fn lower_keys(value: Value) -> Value {
-    match value {
-        Value::Object(object) => Value::Object(
-            object.into_iter().map(|(key, value)| (key.to_lowercase(), lower_keys(value))).collect::<Map<_, _>>(),
-        ),
-        Value::Array(items) => Value::Array(items.into_iter().map(lower_keys).collect()),
-        other => other,
-    }
-}
-
-/// An enum value of the daemon, compared without case, "-" and "_"
-fn enum_value(value: &Value) -> String {
-    value.as_str().unwrap_or("").replace(['-', '_'], "").to_lowercase()
-}
-
-/// Fields of a job summary (keys lower-cased)
-mod summary {
-    use serde_json::Value;
-
-    use super::enum_value;
-
-    pub fn id(job: &Value) -> &str {
-        job["jobid"].as_str().unwrap_or_default()
-    }
-
-    pub fn kind(job: &Value) -> String {
-        enum_value(&job["display"]["kind"])
-    }
-
-    pub fn state(job: &Value) -> String {
-        enum_value(&job["lifecycle"]["lifecyclestate"])
-    }
-
-    pub fn phase(job: &Value) -> String {
-        enum_value(&job["lifecycle"]["activityphase"])
-    }
-
-    pub fn outcome(job: &Value) -> String {
-        enum_value(&job["lifecycle"]["terminaloutcome"])
-    }
-
-    pub fn failure(job: &Value) -> Option<&str> {
-        job["lifecycle"]["failuremessage"].as_str()
-    }
-}
-
-/// The Soulseek user whose file a song job downloaded
-fn peer_username(payload: &Value) -> Option<String> {
-    payload["resolved"]["peer"]["username"].as_str().map(str::to_owned)
-}
-
-/// A count the daemon gives as a number or a string
-fn count(value: &Value) -> u64 {
-    value.as_u64().or_else(|| value.as_str()?.parse().ok()).unwrap_or(0)
-}
-
 fn error_text(body: &str) -> String {
-    let parsed = serde_json::from_str(body).map(lower_keys).ok();
-    let error = parsed.as_ref().and_then(|value| value["error"].as_str()).unwrap_or(body);
+    let error = serde_json::from_str::<ErrorBody>(body).map_or_else(|_| body.to_owned(), |answer| answer.error);
     error.chars().take(ERROR_TEXT_LIMIT).collect()
 }
 
@@ -500,12 +454,12 @@ fn draft(job: &Job) -> Value {
 }
 
 /// Why the daemon could not read the input, when this is the failed extract job
-fn extract_error(job: &Value) -> Option<String> {
-    let failed = matches!(summary::outcome(job).as_str(), "failed" | "cancelled");
-    if summary::kind(job) != "extract" || !failed {
+fn extract_error(job: &JobSummary) -> Option<String> {
+    let failed = matches!(job.lifecycle.terminal_outcome, Outcome::Failed | Outcome::Cancelled);
+    if job.display.kind != JobKind::Extract || !failed {
         return None;
     }
-    Some(summary::failure(job).unwrap_or("the input could not be read").to_owned())
+    Some(job.lifecycle.failure_message.as_deref().unwrap_or("the input could not be read").to_owned())
 }
 
 /// Complete audio files under a job directory, by name (unfinished ones end in ".incomplete")
@@ -548,17 +502,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalises_daemon_values() {
-        assert_eq!(enum_value(&json!("Partial_Success")), "partialsuccess");
-        assert_eq!(lower_keys(json!({"WorkflowId": "1"}))["workflowid"], "1");
-    }
-
-    #[test]
     fn reads_extract_errors() {
-        let job = lower_keys(json!({
-            "display": {"kind": "Extract"},
-            "lifecycle": {"terminalOutcome": "Failed", "failureMessage": "bad link"},
-        }));
+        let job: JobSummary = serde_json::from_value(json!({
+            "jobId": "j1",
+            "display": {"workflowId": "w1", "kind": "Extract"},
+            "lifecycle": {
+                "lifecycleState": "Terminal",
+                "activityPhase": "None",
+                "terminalOutcome": "Failed",
+                "failureMessage": "bad link",
+            },
+        }))
+        .unwrap();
         assert_eq!(extract_error(&job).as_deref(), Some("bad link"));
     }
 
@@ -589,11 +544,5 @@ mod tests {
             settings["search"],
             json!({"fastSearch": true, "necessaryCond": {"bannedUsers": {"append": ["peer"]}}})
         );
-    }
-
-    #[test]
-    fn reads_song_payloads() {
-        let payload = lower_keys(json!({"resolved": {"peer": {"username": "peer"}}}));
-        assert_eq!(peer_username(&payload).as_deref(), Some("peer"));
     }
 }

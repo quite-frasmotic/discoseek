@@ -1,4 +1,5 @@
-//! The queues, autoplay modes and settings are saved to disk on shutdown and loaded on start.
+//! The queues, autoplay modes and settings are saved to disk when the settings change and on shutdown, and
+//! loaded on start.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -22,7 +23,10 @@ impl Players {
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let saved: HashMap<GuildId, SavedPlayer> =
             self.all().iter().map(|player| (player.guild, saved(player))).collect();
-        std::fs::write(path, serde_json::to_vec(&saved)?)?;
+        // Written whole, then renamed over the old file: a crash while writing cannot lose the settings
+        let partial = path.with_extension("json.partial");
+        std::fs::write(&partial, serde_json::to_vec(&saved)?)?;
+        std::fs::rename(&partial, path)?;
         Ok(())
     }
 

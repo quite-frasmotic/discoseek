@@ -8,9 +8,10 @@ mod voice_status;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
 
+use parking_lot::{Mutex, MutexGuard};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use serenity::all::{GenericChannelId, GuildId, Http};
@@ -256,7 +257,7 @@ impl Player {
     }
 
     fn state(&self) -> MutexGuard<'_, PlayerState> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state.lock()
     }
 }
 
@@ -268,7 +269,7 @@ pub struct Players {
 
 impl Players {
     pub fn get(&self, guild: GuildId) -> Arc<Player> {
-        let mut players = self.players.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut players = self.players.lock();
         players.entry(guild).or_insert_with(|| Arc::new(Player::new(guild))).clone()
     }
 
@@ -278,6 +279,6 @@ impl Players {
     }
 
     fn all(&self) -> Vec<Arc<Player>> {
-        self.players.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect()
+        self.players.lock().values().cloned().collect()
     }
 }

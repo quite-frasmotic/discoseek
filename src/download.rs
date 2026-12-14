@@ -6,8 +6,9 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 
+use parking_lot::Mutex;
 use regex::Regex;
 use serenity::all::{CreateAttachment, GuildId};
 use unicode_normalization::UnicodeNormalization;
@@ -60,7 +61,7 @@ pub async fn send_track_file(app: &App, responder: &Responder<'_>, track: &Track
         Ok(None) => responder.error("Could not get the file for this track.").await,
         Err(error) => {
             tracing::error!("preparing the download failed: {error:#}");
-            responder.error("Preparing the download failed and has been logged to console.").await;
+            responder.error(format!("Preparing the download failed: {error}")).await;
         }
     }
     preparing(&id, false);
@@ -68,7 +69,7 @@ pub async fn send_track_file(app: &App, responder: &Responder<'_>, track: &Track
 
 /// Marks the id as being prepared, or as done; false when it already was being prepared
 fn preparing(id: &str, started: bool) -> bool {
-    let mut ids = PREPARING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut ids = PREPARING.lock();
     if started { ids.insert(id.to_owned()) } else { ids.remove(id) }
 }
 

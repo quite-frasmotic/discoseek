@@ -1,186 +1,195 @@
 <div align="center">
-  
-# <img src="resources/discoseek.png" width="32" height="32" alt="Discoseek Icon"> Discoseek
 
-### Subsonic Compatible Discord Music Bot
+# <img src="resources/discoseek.png" width="32" height="32" alt=""> Discoseek
 
-[![GitHub issues](https://img.shields.io/github/issues/quite-frasmotic/discoseek.svg)](https://github.com/quite-frasmotic/discoseek/issues)
-[![License](https://img.shields.io/github/license/quite-frasmotic/discoseek.svg)](https://github.com/quite-frasmotic/discoseek/blob/main/LICENSE)
+**A self-hosted Discord music bot for your own library, Soulseek and more.**
 
-A Discord music bot that seamlessly streams music from your personal music server directly to your voice channels. Works great with Navidrome and other Subsonic-compatible music servers.
+[![License](https://img.shields.io/github/license/quite-frasmotic/discoseek.svg)](LICENSE)
+[![Issues](https://img.shields.io/github/issues/quite-frasmotic/discoseek.svg)](https://github.com/quite-frasmotic/discoseek/issues)
 
 </div>
 
----
+Discoseek plays music in Discord voice channels. It plays songs from your Subsonic library (Navidrome, Gonic,
+Airsonic and others). When a song isn't there, it gets it from Soulseek or YouTube through a
+[sockseek](https://github.com/fiso64/sockseek) daemon. It's written in Rust and runs as a single Docker container.
+
+## Features
+
+- **Your library first.** `/play` searches the server's Subsonic library and only goes elsewhere when the song
+  isn't in it. Albums, playlists and whole discographies can be queued in one command.
+- **Soulseek and YouTube fallback.** Searches are matched against Deezer first, so the bot only downloads
+  files with the right title and length. Spotify and YouTube links work too, including playlists and albums.
+- **Even loudness.** Every song is measured once (EBU R128) and played at the same loudness, without clipping.
+- **Downloads.** Any track can be downloaded from Discord. Files that are too large for Discord are uploaded to
+  Zipline or Litterbox.
+- **Per-server settings.** Each server picks its own music library, file host, default autoplay mode and more
+  in `/settings`. Passwords and tokens are stored encrypted.
+- **Autoplay.** When the queue runs out, the bot keeps playing similar songs or random ones from the library.
+- **Speech jammer.** `/jammer` plays a user's voice back to them with a short delay.
 
 ## Commands
 
-### Slash Commands
+| Command | What it does |
+|---------|--------------|
+| `/play <query>` | Queue a song, a whole album (add "album" to the query) or a Spotify/YouTube link |
+| `/next <query>` | Queue a song to play next |
+| `/disco <artist>` | Queue an artist's discography from the library |
+| `/playlist <name>` | Queue a library playlist |
+| `/nowplaying` | Show the current song, its progress and its audio format |
+| `/queue` | Show the queue |
+| `/history` | Show the last 10 songs, each with a download button |
+| `/skip`, `/pause`, `/resume`, `/replay` | Control the current song |
+| `/move <from to>` | Move a song in the queue: `5 2` or `52` moves song 5 to position 2 |
+| `/remove <positions>` | Remove songs from the queue: `3` or `1-3` |
+| `/shuffle`, `/clear` | Shuffle or empty the queue |
+| `/autoplay <mode>` | What plays when the queue runs out: nothing, random songs or similar songs |
+| `/download` | Download the current song's audio file |
+| `/wrong` | The Soulseek file is the wrong song: get another one from someone else |
+| `/join` | Join your voice channel |
+| `/stop` | Stop and leave. The queue is kept for 2 minutes in case you call the bot back |
+| `/jammer <user>` | Toggle the speech jammer on a user (needs Mute Members) |
+| `/settings` | This server's settings (needs Manage Server) |
 
-| Command | Description |
-|---------|-------------|
-| `/play` | Place a track at the end of the queue and start playing; the library is searched first, then Soulseek/YouTube. Add "album" or "full album" to the query to queue a whole album (library first, then Soulseek). Also takes a Spotify or YouTube link; a playlist or album link adds up to 100 songs as they finish downloading |
-| `/next` | Place a track next in the queue and start playing (also takes a Spotify or YouTube link) |
-| `/disco` | Play an artist's entire discography |
-| `/queue` | View the current queue |
-| `/history` | View the last 10 played tracks, with a download button for each |
-| `/move` | Move a track in the queue: `5 2` (or `52`) moves track 5 to position 2 |
-| `/remove` | Remove a track from the queue by position, or several: `1-3` |
-| `/replay` | Start the current track again from the beginning |
-| `/stop` | Stop the current track and leave; the queue is kept for 2 minutes in case the bot is called back |
-| `/clear` | Clear the current queue |
-| `/shuffle` | Shuffle the current queue |
-| `/skip` | Skip the current track |
-| `/pause` | Pause the current track |
-| `/resume` | Resume the paused track |
-| `/download` | Download the audio file of the current track |
-| `/nowplaying` | Show the current track, where playback is, and its details |
-| `/autoplay` | Toggle autoplay |
-| `/playlist` | Play a library playlist (the picker lists them, up to 25) |
-| `/wrong` | The current Soulseek song is the wrong version: play another one, shared by someone else |
-| `/jammer` | Toggle a speech jammer on a user: their voice is played back to them as they speak. The bot joins their voice channel when it is in none. Several users can be jammed at once (needs the Mute Members permission) |
-| `/join` | Join your voice channel without playing anything |
-| `/settings` | Change the bot's settings for this server (needs the Manage Server permission): show the playing track as the voice channel's status, the default autoplay mode, users who cannot be jammed, the server's music library (Subsonic) and its file host for large downloads (Zipline or Litterbox). Passwords and tokens are saved encrypted, but are visible while typed in the form |
+## Getting started
 
----
+### 1. Create the Discord bot
 
-## Requirements
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application.
+2. On the **Bot** page, reset the token and copy it.
+3. Optionally, turn on **Server Members Intent** on the same page. The bot's status, "Listening to
+   *someone*", then picks from all members of its servers instead of only those it has seen in voice channels.
 
-- Docker running on an x64 or ARM device
+### 2. Run it with Docker Compose
 
-**For non-Docker deployment or development:**
-- Rust 1.95 or later (`cargo build --release`, the binary is `target/release/discoseek`)
-- CMake and a C/C++ compiler (for the Opus and TLS libraries)
-- FFmpeg (`ffmpeg` and `ffprobe`) available in PATH
+Copy `compose.yaml` and `data.env.example` from this repository into a folder, and rename `data.env.example` to
+`.env`. In `.env`:
 
----
+- set `DISCORD_BOT_TOKEN`
+- set `DOCKER_DATA_DIR`, the folder on the host where the bot keeps its data
 
-## Quick Start
+Then start the bot:
 
-### Step 1 — Create a Discord Bot
-
-1. Go to the [Discord Developer Portal](https://discord.com/developers/applications)
-2. Click **New Application** and give it a name
-3. Navigate to the **Bot** tab and click **Add Bot**
-4. Under the TOKEN section, click **Reset Token** and copy your new token
-5. Optionally turn on **Server Members Intent** (Bot page): the bot's status, "Listening to <someone>", then picks from all members of its servers instead of only those it saw in voice channels. The slash commands are registered automatically on start
-6. Once the bot is running, open the invite link it logs on start to add it to your server. It asks for the `bot` and
-   `applications.commands` scopes with the `View Channels`, `Send Messages`, `Embed Links`, `Connect`, `Speak` and
-   `Set Voice Channel Status` permissions
-
-### Step 2 — Gather Required Information
-
-- **Discord Bot Token** — from Step 1
-- **Discord Server ID** — right-click your server icon and select **Copy ID** (requires Developer Mode enabled in Discord settings)
-- **Subsonic Server Details** (optional) — URL, username and password of your music server, entered in `/settings`
-  once the bot is in your server
-
-### Step 3 — Deploy with Docker
-
-Pull the Docker image:
-
-```
-docker pull ghcr.io/quite-frasmotic/discoseek:latest
+```sh
+docker compose up -d
 ```
 
-Then run the container with the environment variables described in the Configuration section below.
+On start, the bot registers its slash commands and logs an invite link. Open the link to add the bot to your
+server.
 
----
+### 3. Set up your server
+
+Run `/settings` in your server to:
+
+- connect your **music library**: the Subsonic server's URL, username and password
+- pick a **file host** for downloads that are too large for Discord: Litterbox needs no account, Zipline needs
+  your own instance and its API token
+- choose the default autoplay mode, show the current song as the voice channel's status, and list users who
+  can't be jammed
+
+Both the library and Soulseek are optional, but the bot needs at least one of them to find music.
+
+### 4. Optional: Soulseek and YouTube
+
+The bot gets songs that aren't in the library from a [sockseek](https://github.com/fiso64/sockseek) daemon
+(4.0.0-beta.9 or later). `compose.yaml` has a commented-out `sockseek` service you can turn on. It needs these
+values in `.env` (commented out in the example):
+
+- `SLSK_USER` and `SLSK_PASS`: the Soulseek login
+- `PUID` and `PGID`: the user and group that own the files
+- `SOCKSEEK_URL="http://sockseek:5030"`
+
+The daemon downloads into `${DOCKER_DATA_DIR}/sockseek/discoseek`, and the bot reads that folder as `/sockseek`.
+With the paths in `compose.yaml`, the defaults of `SOCKSEEK_OUTPUT_DIR` and `SOCKSEEK_OUTPUT_MOUNT` already
+match.
+
+> [!WARNING]
+> The example service runs the daemon with `--no-auth`. Don't publish its port 5030 outside the Compose network.
+> Otherwise, remove `--no-auth`, create a key with `sockseek auth keys create discoseek` and set it as
+> `SOCKSEEK_API_KEY`.
 
 ## Configuration
 
-### Environment Variables
+The bot reads its environment, or a `data.env` file in its working folder. Everything per server is set in
+`/settings` instead.
 
-All settings are read from the environment or from `data.env` (see `data.env.example`).
-
-| Variable | Description | Required |
-|----------|-------------|----------|
-| `DISCORD_BOT_TOKEN` | Your Discord bot token | Yes |
-| `DISCORD_TEST_GUILD` | Guild ID for testing. The commands are also registered in this guild, where they update immediately (but appear twice) | No |
-| `BOT_SEARCH_SUGGESTION_COUNT` | Number of items in the autocomplete menu (default 5) | No |
-| `ENCRYPTION_KEY` | Key (64 hex characters, e.g. from `openssl rand -hex 32`) that encrypts the passwords and tokens set in `/settings`. Without it, one is generated in `data/secret.key`; keeping it out of `data/` means a copy of the data alone does not reveal them. Changing it means entering them again | No |
-| `RUST_LOG` | Log filter, e.g. `debug` (default `info,serenity=warn,songbird=warn,songbird::driver::tasks::udp_rx=error`) | No |
-
-#### Soulseek / YouTube / Spotify (through the sockseek daemon)
-
-A search string is looked up on Deezer first. When it names one song exactly, only Soulseek files with that
-song's title and a length within 5 seconds of it are downloaded; when none has them, or Deezer does not know
-the song, the search string is searched as typed.
+### General
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `SOCKSEEK_URL` | URL of the sockseek daemon (4.0.0-beta.9 or later); setting it turns these features on | |
-| `SOCKSEEK_API_KEY` | API key for the daemon, from `sockseek auth keys create discoseek`; not needed with `--no-auth` | |
-| `SOCKSEEK_OUTPUT_DIR` | The shared download directory, as the daemon sees it | `/data/discoseek` |
-| `SOCKSEEK_OUTPUT_MOUNT` | The same directory, as the bot sees it | `/sockseek` |
-| `SOCKSEEK_POLL_S` | How often a job is checked, in seconds | `0.5` |
-| `SOCKSEEK_FAST_SEARCH` | `1`: a song search downloads the first good result instead of waiting for all results | `1` |
-| `SOCKSEEK_STREAM` | Experimental, `1`: a Soulseek song starts playing while it downloads | `0` |
-| `SLSK_CACHE_DIR` | Cache directory of fetched songs | `cache/songs` |
-| `SLSK_CACHE_MAX_MB` | Cache size limit | `500` |
-| `SLSK_TIMEOUT_S` | Time limit for fetching one song | `150` |
-| `PLAYLIST_MAX_SONGS` | Songs added at most from a playlist or album link | `100` |
-| `PLAYLIST_IDLE_TIMEOUT_S` | A playlist is abandoned when no song finishes for this long | `300` |
-| `ARTWORK_TIMEOUT_S` | Time limit for the online artwork lookup of a song | `3` |
-| `DEEZER_API` | Song and artwork lookup API | `https://api.deezer.com` |
-| `SPOTIFY_API` | `1`: Spotify links are read from Spotify's public embed pages (no Spotify credentials needed; at most 100 tracks of a playlist); `0`: they are given to sockseek as they are | `1` |
-| `SPOTIFY_API_CONCURRENCY` | Tracks of a Spotify playlist that are searched at the same time | `3` |
+| `DISCORD_BOT_TOKEN` | The bot's token (required) | |
+| `DISCORD_TEST_GUILD` | A server ID to also register the commands in. They update there at once, but appear twice | |
+| `BOT_SEARCH_SUGGESTION_COUNT` | Suggestions shown while typing a query | `5` |
+| `ENCRYPTION_KEY` | Key for the passwords and tokens set in `/settings`: 64 hex characters, e.g. from `openssl rand -hex 32` | generated |
+| `RUST_LOG` | Log filter | `info,serenity=warn,songbird=warn,…` |
 
-#### Audio
+If `ENCRYPTION_KEY` isn't set, a key is generated in `data/secret.key`. Setting it keeps the key out of the
+data folder, so a copy of that folder alone doesn't reveal any passwords. If the key changes, passwords and tokens
+have to be entered again.
+
+### Soulseek, YouTube and Spotify
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `NORMALIZE_AUDIO` | EBU R128 loudness normalisation: each song is measured once (library songs while they first play, saved in `data/library_loudness.json`) and normalised on the fly until then; `0` uses ReplayGain tags only | `1` |
-| `LOUDNORM_I` | Target loudness in LUFS | `-16` |
-| `LOUDNORM_TP` | True peak limit in dBTP; measured songs are only raised as far as their peaks allow | `-1` |
+| `SOCKSEEK_URL` | The sockseek daemon. Setting it turns these features on | |
+| `SOCKSEEK_API_KEY` | The daemon's API key. Not needed with `--no-auth` | |
+| `SOCKSEEK_OUTPUT_DIR` | The shared download folder, as the daemon sees it | `/data/discoseek` |
+| `SOCKSEEK_OUTPUT_MOUNT` | The same folder, as the bot sees it | `/sockseek` |
+| `SOCKSEEK_FAST_SEARCH` | `1` downloads the first good result instead of waiting for all of them | `1` |
+| `SOCKSEEK_STREAM` | Experimental: `1` starts playing a Soulseek song while it downloads | `0` |
+| `SOCKSEEK_POLL_S` | How often a download is checked, in seconds | `0.5` |
+| `SOCKSEEK_SONG_TIMEOUT_S` | Time limit for getting one song, in seconds | `150` |
+| `SOCKSEEK_CACHE_DIR` | Where downloaded songs are cached | `data/cache/songs` |
+| `SOCKSEEK_CACHE_MAX_MB` | Size limit of the cache | `500` |
+| `PLAYLIST_MAX_SONGS` | The most songs added from one playlist or album link | `100` |
+| `PLAYLIST_IDLE_TIMEOUT_S` | A playlist is given up when no song finishes for this many seconds | `300` |
+| `ARTWORK_TIMEOUT_S` | Time limit for finding a downloaded song's cover online, in seconds | `3` |
+| `DEEZER_API` | The API used to identify songs and find covers | `https://api.deezer.com` |
+| `SPOTIFY_API` | `1` reads Spotify links from Spotify's public pages: no account needed, at most 100 songs per playlist. `0` passes the links to sockseek, which needs Spotify credentials | `1` |
+| `SPOTIFY_API_CONCURRENCY` | Songs of a Spotify playlist searched at the same time | `3` |
+
+A search is first looked up on Deezer. When the search names one song exactly, only Soulseek files with that
+song's title and a length within 5 seconds are downloaded. If none match, or Deezer doesn't know the song, the
+search runs exactly as typed.
+
+### Audio and downloads
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `NORMALIZE_AUDIO` | `1` evens out loudness (EBU R128). `0` uses only ReplayGain tags | `1` |
+| `LOUDNORM_I` | Target loudness, in LUFS | `-16` |
+| `LOUDNORM_TP` | True peak limit, in dBTP | `-1` |
 | `LOUDNORM_LRA` | Loudness range kept while a song is normalised on the fly | `20` |
+| `DOWNLOAD_MAX_MB` | Larger downloads go to the file host instead of Discord | `20` |
 
-#### Downloads (`/download` and the "Download" button)
+Each song is measured the first time it plays and normalised on the fly until then. Library measurements are
+saved in `data/library_loudness.json`. A song is only made louder as far as its peaks allow.
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `DOWNLOAD_MAX_MB` | Larger files are uploaded to the server's file host (set in `/settings`) instead of Discord | `20` |
+## Data
 
-The file host is either your own Zipline instance (URL and API token, from Zipline > Settings > User) or
-[Litterbox](https://litterbox.catbox.moe), which needs no account and keeps files up to 1 GB for 1 to 72 hours.
+The bot keeps everything it needs between restarts in `data/` (the `/data` volume in the container):
 
-### Supported Subsonic Servers
+- `guild_state.json`: queues and server settings, with passwords and tokens encrypted
+- `secret.key`: the generated encryption key, when `ENCRYPTION_KEY` isn't set
+- `library_loudness.json`: loudness measurements of library songs
+- `cache/songs/`: songs downloaded through sockseek, up to `SOCKSEEK_CACHE_MAX_MB`
 
-- Navidrome
-- Airsonic
-- Subsonic
-- Gonic
-- Ampache (with Subsonic API enabled)
-- Jellyfin (with Subsonic plugin)
+## Building from source
 
----
+You'll need:
 
-## Contributing
+- Rust 1.95 or later
+- CMake and a C/C++ compiler
+- FFmpeg (`ffmpeg` and `ffprobe` on your `PATH`)
 
-Contributions are welcome. This includes:
-
-- Reporting bugs
-- Suggesting features
-- Improving documentation
-- Submitting fixes
-- Adding new features
-
-Please check the [GitHub Issues](https://github.com/quite-frasmotic/discoseek/issues) page before submitting new ones.
-
----
+```sh
+cargo build --release
+cp data.env.example data.env   # then fill it in
+./target/release/discoseek
+```
 
 ## License
 
-GPL-3.0 — free to use for most purposes.
+[GPL-3.0](LICENSE).
 
----
-
-## Acknowledgments
-
-This project is a fork of [Submeister](https://github.com/Gimzie/submeister) by Gimzie. Built upon their foundation with additional features and improvements while preserving the core functionality of the original.
-
----
-
-<div align="center">
-Forked with care by <a href="https://github.com/7eventy7">7eventy7</a>
-</div>
+Discoseek started as a fork of [Discodrome](https://github.com/7eventy7/discodrome) by 7eventy7, itself a fork of
+[Submeister](https://github.com/Gimzie/submeister) by Gimzie. It has since been rewritten in Rust.
