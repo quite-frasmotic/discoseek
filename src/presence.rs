@@ -18,7 +18,7 @@ pub async fn rotate(ctx: Context) {
     loop {
         interval.tick().await;
         if let Some(user) = random_member(&ctx).await {
-            ctx.set_activity(Some(ActivityData::listening(user.display_name())));
+            ctx.set_activity(Some(ActivityData::custom(format!("Listening to {}", user.display_name()))));
         }
     }
 }

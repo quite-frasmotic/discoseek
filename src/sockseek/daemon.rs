@@ -517,6 +517,25 @@ mod tests {
         assert_eq!(extract_error(&job).as_deref(), Some("bad link"));
     }
 
+    /// The daemon reads a job's type from "kind", which has to come first
+    #[test]
+    fn sends_the_job_kind_first() {
+        let song = KnownSong { artist: "a".into(), title: "t".into(), length: 1 };
+        let job = Job {
+            input: "a - t".into(),
+            kind: InputKind::Search,
+            mode: SearchMode::Song,
+            max_tracks: 1,
+            timeout: Duration::ZERO,
+            idle_timeout: Duration::ZERO,
+            banned_users: Vec::new(),
+            song: Some(song),
+        };
+        assert!(draft(&job).to_string().starts_with(r#"{"kind":"Song""#));
+        let job = Job { song: None, ..job };
+        assert!(draft(&job).to_string().starts_with(r#"{"kind":"Extract""#));
+    }
+
     #[test]
     fn sets_typed_download_settings() {
         let daemon = Daemon {
