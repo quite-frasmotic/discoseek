@@ -38,12 +38,19 @@ impl Probe {
             .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
             .arg(path)
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
             .kill_on_drop(true)
             .output();
-        match tokio::time::timeout(PROBE_TIMEOUT, output).await {
-            Ok(Ok(output)) => serde_json::from_slice(&output.stdout).map(Self::from_json).unwrap_or_default(),
-            _ => Self::default(),
+        let output = match tokio::time::timeout(PROBE_TIMEOUT, output).await {
+            Ok(Ok(output)) => output,
+            Ok(Err(error)) => return unreadable(path, &error.to_string()),
+            Err(_) => return unreadable(path, "ffprobe timed out"),
+        };
+        match serde_json::from_slice::<ProbeJson>(&output.stdout) {
+            Ok(probed) if probed.has_audio() => Self::from_json(probed),
+            _ => {
+                let error = String::from_utf8_lossy(&output.stderr);
+                unreadable(path, Some(error.trim()).filter(|error| !error.is_empty()).unwrap_or("no audio stream"))
+            }
         }
     }
 
@@ -65,7 +72,7 @@ impl Probe {
     }
 
     fn from_json(probed: ProbeJson) -> Self {
-        let stream = probed.streams.into_iter().find(|stream| stream["codec_type"] == "audio").unwrap_or_default();
+        let stream = probed.streams.into_iter().find(is_audio).unwrap_or_default();
         let container = probed.format;
         let tags = merged_tags(&stream, &container);
         let tag = |name: &str| tags.get(name).cloned();
@@ -75,7 +82,7 @@ impl Probe {
             album: tag("album"),
             duration: number(&container, "duration").or_else(|| number(&stream, "duration")).unwrap_or(0.0) as u32,
             format: AudioFormat {
-                codec: codec_name(stream["codec_name"].as_str().unwrap_or("")),
+                codec: codec_name(text(&stream, "codec_name")),
                 bitrate: (number(&stream, "bit_rate").or_else(|| number(&container, "bit_rate")).unwrap_or(0.0)
                     / 1000.0) as u32,
                 bit_depth: [number(&stream, "bits_per_raw_sample"), number(&stream, "bits_per_sample")]
@@ -96,6 +103,25 @@ struct ProbeJson {
     streams: Vec<Map<String, Value>>,
     #[serde(default)]
     format: Map<String, Value>,
+}
+
+impl ProbeJson {
+    fn has_audio(&self) -> bool {
+        self.streams.iter().any(is_audio)
+    }
+}
+
+fn unreadable(path: &Path, reason: &str) -> Probe {
+    tracing::warn!("cannot read the audio of {}: {reason}", path.display());
+    Probe::default()
+}
+
+fn is_audio(stream: &Map<String, Value>) -> bool {
+    text(stream, "codec_type") == "audio"
+}
+
+fn text<'a>(object: &'a Map<String, Value>, name: &str) -> &'a str {
+    object.get(name).and_then(Value::as_str).unwrap_or("")
 }
 
 fn number(object: &Map<String, Value>, name: &str) -> Option<f64> {
@@ -247,5 +273,21 @@ mod tests {
         let results = [track];
         assert_eq!(matching_cover_url(&results, &words("daft punk - around the world")), Some("big"));
         assert_eq!(matching_cover_url(&results, &words("daft punk - one more time")), None);
+    }
+
+    #[test]
+    fn reads_streams_with_missing_fields() {
+        let probed: ProbeJson = serde_json::from_value(serde_json::json!({
+            "streams": [{"codec_type": "video"}, {"codec_type": "audio", "sample_rate": "44100"}],
+        }))
+        .unwrap();
+        let probe = Probe::from_json(probed);
+        assert_eq!((probe.format.codec.as_str(), probe.format.sampling_rate), ("", 44100));
+    }
+
+    #[tokio::test]
+    async fn ignores_files_without_audio() {
+        let probe = Probe::read(Path::new(env!("CARGO_MANIFEST_PATH"))).await;
+        assert!(probe.title.is_none() && probe.duration == 0);
     }
 }
