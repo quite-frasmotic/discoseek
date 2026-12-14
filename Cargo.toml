@@ -40,3 +40,6 @@ features = ["cache", "gateway", "model", "rustls_backend", "voice"]
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

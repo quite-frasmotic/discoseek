@@ -92,6 +92,7 @@ impl Probe {
                     .unwrap_or(0.0) as u32,
                 sampling_rate: number(&stream, "sample_rate").unwrap_or(0.0) as u32,
                 channels: number(&stream, "channels").unwrap_or(0.0) as u32,
+                size: number(&container, "size").unwrap_or(0.0) as u64,
             },
         }
     }

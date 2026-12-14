@@ -17,10 +17,10 @@ use songbird::{Call, Config};
 use crate::audio::live_input;
 use feed::{FeedStream, PACKET_BYTES, VoiceFeed};
 
-/// Received voice is played out after this many packets (20 ms each): low, as the delay is what jams
-const PLAYOUT_PACKETS: u8 = 2;
+/// Received voice is played out after this many packets (20 ms each): as few as possible, for a short delay
+const PLAYOUT_PACKETS: u8 = 1;
 /// Voice read ahead of playback
-const READ_AHEAD_BYTES: usize = 2 * PACKET_BYTES;
+const READ_AHEAD_BYTES: usize = PACKET_BYTES;
 
 pub enum Toggled {
     On,
@@ -77,7 +77,7 @@ impl Jammers {
             return Toggled::Off;
         }
         let feed = Arc::new(VoiceFeed::default());
-        let track = call.play_input(live_input(FeedStream(feed.clone()), READ_AHEAD_BYTES));
+        let track = call.play_input(live_input(FeedStream::new(feed.clone()), READ_AHEAD_BYTES));
         voice.jams.insert(target, Jam { feed, track });
         Toggled::On
     }

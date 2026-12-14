@@ -16,6 +16,8 @@ use crate::track::{LibrarySong, Track};
 
 /// A song streamed from Soulseek ends when its download makes no progress for this long
 const STREAM_STALL: Duration = Duration::from_secs(20);
+/// How long to wait before reading a download again that could not be read on
+const RESTART_DELAY: Duration = Duration::from_secs(1);
 
 enum Next {
     /// A track plays, or is being prepared
@@ -207,7 +209,7 @@ async fn prepare_audio(app: &App, track: &Track) -> anyhow::Result<PreparedAudio
 /// The cached file of a fetched song, or its download in progress
 async fn fetched_song_decoder(app: &App, song: &FetchedSong) -> anyhow::Result<(Decoder, bool)> {
     if let Some(growing) = song.growing_file() {
-        return Ok((Decoder::growing_file(&growing, STREAM_STALL, app.normalizer.stream_filter()), true));
+        return Ok((Decoder::growing_file(&growing, 0, STREAM_STALL, app.normalizer.stream_filter()), true));
     }
     if song.file().is_none() {
         song.settled().await;
@@ -220,7 +222,11 @@ async fn fetched_song_decoder(app: &App, song: &FetchedSong) -> anyhow::Result<(
 /// A song that started before it was downloaded or measured continues from its file, with its measured
 /// loudness, once both are ready
 async fn continue_from_finished_file(app: Arc<App>, song: Arc<FetchedSong>, swap: SwapHandle, from_growing_file: bool) {
-    if song.is_settled() || !song.settled().await {
+    if song.is_settled() {
+        return;
+    }
+    let settled = if from_growing_file { follow_download(&app, &song, &swap).await } else { song.settled().await };
+    if !settled {
         return;
     }
     let loudness = song.loudness();
@@ -229,6 +235,29 @@ async fn continue_from_finished_file(app: Arc<App>, song: Arc<FetchedSong>, swap
         return;
     }
     continue_with(&swap, &Decoder::file(&file, position, app.normalizer.file_filter(loudness)), position);
+}
+
+/// Restarts reading the download from where playback is whenever reading it fails (ffmpeg can read the end of
+/// the file before its data is there) until the song settles; true when it was downloaded
+async fn follow_download(app: &App, song: &FetchedSong, swap: &SwapHandle) -> bool {
+    let settled = song.settled();
+    tokio::pin!(settled);
+    loop {
+        tokio::select! {
+            downloaded = &mut settled => return downloaded,
+            () = swap.source_ended() => {
+                tokio::time::sleep(RESTART_DELAY).await;
+                restart_growing_file(app, song, swap);
+            }
+        }
+    }
+}
+
+fn restart_growing_file(app: &App, song: &FetchedSong, swap: &SwapHandle) {
+    let (Some(file), Some(position)) = (song.growing_file(), swap.position()) else { return };
+    tracing::debug!("reading the download of {} again from {position} bytes", song.query);
+    let filter = app.normalizer.stream_filter();
+    continue_with(swap, &Decoder::growing_file(&file, position, STREAM_STALL, filter), position);
 }
 
 /// A library song that started normalised on the fly is measured, then continues fully normalised

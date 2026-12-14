@@ -28,6 +28,9 @@ pub struct AudioFormat {
     /// Hz
     pub sampling_rate: u32,
     pub channels: u32,
+    /// Bytes of the file
+    #[serde(default)]
+    pub size: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -90,7 +93,7 @@ impl TrackInfo {
 }
 
 impl AudioFormat {
-    /// e.g. "FLAC · 16-bit/44.1 kHz · 912 kbps"; empty when nothing is known
+    /// e.g. "FLAC · 16-bit/44.1 kHz · 912 kbps · 27.4 MB"; empty when nothing is known
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();
         if !self.codec.is_empty() {
@@ -104,6 +107,9 @@ impl AudioFormat {
         }
         if self.channels == 1 {
             parts.push("mono".into());
+        }
+        if self.size > 0 {
+            parts.push(format!("{:.1} MB", self.size as f64 / 1_000_000.0));
         }
         parts.join(" · ")
     }
@@ -128,9 +134,15 @@ mod tests {
 
     #[test]
     fn describes_format() {
-        let format =
-            AudioFormat { codec: "flac".into(), bitrate: 912, bit_depth: 16, sampling_rate: 44100, channels: 2 };
-        assert_eq!(format.describe(), "FLAC · 16-bit/44.1 kHz · 912 kbps");
+        let format = AudioFormat {
+            codec: "flac".into(),
+            bitrate: 912,
+            bit_depth: 16,
+            sampling_rate: 44100,
+            channels: 2,
+            size: 27_384_120,
+        };
+        assert_eq!(format.describe(), "FLAC · 16-bit/44.1 kHz · 912 kbps · 27.4 MB");
     }
 
     #[test]

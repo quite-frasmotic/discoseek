@@ -132,6 +132,8 @@ pub(super) struct SongJson {
     sampling_rate: u32,
     #[serde(default)]
     channel_count: u32,
+    #[serde(default)]
+    size: u64,
 }
 
 #[derive(Deserialize)]
@@ -227,6 +229,7 @@ impl From<SongJson> for LibrarySong {
                     bit_depth: json.bit_depth,
                     sampling_rate: json.sampling_rate,
                     channels: json.channel_count,
+                    size: json.size,
                 },
             },
         }

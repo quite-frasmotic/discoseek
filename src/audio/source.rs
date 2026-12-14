@@ -14,6 +14,7 @@ use std::time::Duration;
 use songbird::input::Input;
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::process::{Child, ChildStdout, Command};
+use tokio::sync::Notify;
 
 use super::live::{BYTES_PER_FRAME, BYTES_PER_SECOND, CHANNELS, SAMPLE_RATE, live_input};
 
@@ -42,9 +43,11 @@ impl Decoder {
         Self { input_options: seek_options(start).into(), input: path.into(), filter }
     }
 
-    /// A download in progress, read as it grows; it ends when the file has not grown for `stall`
-    pub fn growing_file(path: &std::path::Path, stall: Duration, filter: String) -> Self {
-        let options = vec!["-follow".into(), "1".into(), "-rw_timeout".into(), stall.as_micros().to_string()];
+    /// A download in progress, read as it grows from `start` bytes of decoded audio on; it ends when the file
+    /// has not grown for `stall`
+    pub fn growing_file(path: &std::path::Path, start: u64, stall: Duration, filter: String) -> Self {
+        let mut options = vec!["-follow".into(), "1".into(), "-rw_timeout".into(), stall.as_micros().to_string()];
+        options.extend(seek_options(start));
         Self { input_options: options, input: path.into(), filter }
     }
 
@@ -100,6 +103,8 @@ struct SwapSlot {
     /// The stream waits at its end for a replacement while this is set
     holding_end: AtomicBool,
     waiting: Mutex<Option<Waker>>,
+    /// Notified when the stream reached the end of its source and waits for a replacement
+    source_ended: Notify,
 }
 
 impl SwapSlot {
@@ -131,6 +136,12 @@ impl SwapHandle {
         *lock(&slot.pending) = Some(Replacement { stream, start });
         slot.wake();
         true
+    }
+
+    /// Waits until the stream reaches the end of its source while it is held (see [`Self::hold_end`])
+    pub async fn source_ended(&self) {
+        let Some(slot) = self.0.upgrade() else { return std::future::pending().await };
+        slot.source_ended.notified().await;
     }
 
     /// The stream does not end when its source ends early (a download read while it grows), but waits for a
@@ -182,6 +193,7 @@ impl SwappableStream {
         if slot.has_pending() || !slot.holding_end.load(Ordering::Relaxed) {
             return Poll::Ready(slot.has_pending());
         }
+        slot.source_ended.notify_one();
         Poll::Pending
     }
 
@@ -325,7 +337,7 @@ mod tests {
             let mut decoded = Vec::new();
             stream.read_to_end(&mut decoded).await.map(|_| decoded.len() as u64)
         });
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::timeout(Duration::from_secs(5), swap.source_ended()).await.expect("the end was not told");
         let position = swap.position().unwrap();
         assert!(swap.swap(Decoder::file(&path, position, "anull".into()).spawn().unwrap(), position));
         drop(swap);
