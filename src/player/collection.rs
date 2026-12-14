@@ -3,6 +3,9 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::SystemTime;
+
+use tokio::task::AbortHandle;
 
 use super::Player;
 use crate::app::App;
@@ -12,11 +15,45 @@ use crate::track::Track;
 /// The place of each song of a collection, by song key
 type Positions = HashMap<String, u32>;
 
+/// A playlist or album whose songs are being added
+pub(super) struct Collection {
+    pub(super) task: AbortHandle,
+    progress: CollectionProgress,
+}
+
+/// How far the songs of a playlist or album have been added
+#[derive(Clone)]
+pub struct CollectionProgress {
+    /// Such as "an album: <search>"
+    pub description: String,
+    pub added: usize,
+    pub failed: usize,
+    pub started: SystemTime,
+}
+
 impl Player {
     /// Adds the songs to the queue in the background, until they are all there or the queue is cleared
     pub fn start_collection(self: &Arc<Self>, app: &Arc<App>, songs: SongStream, description: String) {
+        let progress =
+            CollectionProgress { description: description.clone(), added: 0, failed: 0, started: SystemTime::now() };
+        // Locked while the task starts, so that it finds the collection to record its progress in
+        let mut state = self.state();
         let task = tokio::spawn(self.clone().add_collection(app.clone(), songs, description));
-        self.state().collection = Some(task.abort_handle());
+        state.collection = Some(Collection { task: task.abort_handle(), progress });
+    }
+
+    /// The playlist or album being added, if any
+    pub fn collection_progress(&self) -> Option<CollectionProgress> {
+        let state = self.state();
+        let collection = state.collection.as_ref().filter(|collection| !collection.task.is_finished())?;
+        Some(collection.progress.clone())
+    }
+
+    fn record_collection_song(&self, added: bool) {
+        if let Some(collection) = self.state().collection.as_mut() {
+            let count = if added { &mut collection.progress.added } else { &mut collection.progress.failed };
+            *count += 1;
+        }
     }
 
     async fn add_collection(self: Arc<Self>, app: Arc<App>, mut songs: SongStream, description: String) {
@@ -27,12 +64,14 @@ impl Player {
             }
             match song {
                 Ok(song) => {
+                    self.record_collection_song(true);
                     self.enqueue_in_place(song, &mut positions);
                     added += 1;
                     app.evict_cache();
                     self.play_next(&app).await;
                 }
                 Err(error) => {
+                    self.record_collection_song(false);
                     tracing::error!("adding {description} failed: {error}");
                     if added == 0 {
                         return self.notify("Error", Some(&format!("sockseek failed: {error}"))).await;

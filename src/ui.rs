@@ -1,55 +1,96 @@
-//! The messages the bot sends, formatted as embeds, and the answers to interactions.
+//! The messages the bot sends, as Discord's message components (a panel with an accent colour, its heading,
+//! text, buttons and menus), and the answers to interactions.
 
+use std::iter::once;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serenity::all::{
-    ButtonStyle, Colour, CreateActionRow, CreateAttachment, CreateButton, CreateComponent, CreateEmbed,
-    CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage, CreateModal,
-    CreateSelectMenu, EditInteractionResponse, Http, InteractionId,
+    ButtonStyle, Colour, CreateActionRow, CreateAttachment, CreateButton, CreateComponent, CreateContainer,
+    CreateContainerComponent, CreateInteractionResponse, CreateInteractionResponseFollowup,
+    CreateInteractionResponseMessage, CreateMessage, CreateModal, CreateSection, CreateSectionAccessory,
+    CreateSectionComponent, CreateSelectMenu, CreateSeparator, CreateTextDisplay, CreateThumbnail,
+    CreateUnfurledMediaItem, EditInteractionResponse, Http, InteractionId, MessageFlags,
 };
 
 use crate::audio::Normalisation;
 use crate::subsonic::{Album, Playlist};
 use crate::track::{Track, duration};
 
-const EMBED_COLOUR: Colour = Colour::new(0x50C470);
-const TITLE_LIMIT: usize = 256;
-const DESCRIPTION_LIMIT: usize = 4096;
+const ACCENT: Colour = Colour::new(0x50C470);
+const ERROR_ACCENT: Colour = Colour::new(0xE5484D);
+/// Discord allows 4000 characters of text in a message; some are kept for the heading
+const TEXT_LIMIT: usize = 3700;
+/// Lists leave room for the rest of their message
+const LIST_LIMIT: usize = 3000;
 const MORE_SUFFIX_RESERVE: usize = "**And 999 more...**".len();
 const THUMBNAIL_NAME: &str = "cover.jpg";
 pub const DOWNLOAD_EMOJI: char = '⬇';
 /// Discord fits at most 5 buttons in a row
 const BUTTONS_PER_ROW: usize = 5;
 
-pub fn embed(title: &str, description: Option<&str>) -> CreateEmbed<'static> {
-    let embed = CreateEmbed::new().colour(EMBED_COLOUR).title(truncate(title, TITLE_LIMIT));
-    match description {
-        Some(description) => embed.description(truncate(description, DESCRIPTION_LIMIT)),
-        None => embed,
+/// A part of a message, below its heading
+pub enum Block {
+    Text(String),
+    /// Text with a button beside it
+    WithButton(String, CreateButton<'static>),
+    Separator,
+    Menu(CreateSelectMenu<'static>),
+}
+
+impl Block {
+    fn component(&self) -> CreateContainerComponent<'static> {
+        match self {
+            Self::Text(text) => CreateContainerComponent::TextDisplay(CreateTextDisplay::new(text.clone())),
+            Self::WithButton(text, button) => CreateContainerComponent::Section(CreateSection::new(
+                vec![CreateSectionComponent::TextDisplay(CreateTextDisplay::new(text.clone()))],
+                CreateSectionAccessory::Button(button.clone()),
+            )),
+            Self::Separator => CreateContainerComponent::Separator(CreateSeparator::new().divider(true)),
+            Self::Menu(menu) => CreateContainerComponent::ActionRow(CreateActionRow::SelectMenu(menu.clone())),
+        }
     }
 }
 
-/// An answer to an interaction
-#[derive(Default)]
+/// An answer to an interaction, or a message the bot posts
 pub struct Reply {
     pub title: String,
     pub description: Option<String>,
+    /// A picture beside the heading
     pub thumbnail: Option<PathBuf>,
     pub ephemeral: bool,
-    pub buttons: Vec<CreateButton<'static>>,
-    /// Each in its own row, above the buttons
-    pub menus: Vec<CreateSelectMenu<'static>>,
+    accent: Colour,
+    blocks: Vec<Block>,
+    /// In rows at the bottom
+    buttons: Vec<CreateButton<'static>>,
 }
 
 impl Reply {
     pub fn new(title: impl Into<String>) -> Self {
-        Self { title: title.into(), ..Self::default() }
+        Self {
+            title: title.into(),
+            description: None,
+            thumbnail: None,
+            ephemeral: false,
+            accent: ACCENT,
+            blocks: Vec::new(),
+            buttons: Vec::new(),
+        }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
-        Self { ephemeral: true, ..Self::new("Error").description(message) }
+        Self { ephemeral: true, accent: ERROR_ACCENT, ..Self::new("Error").description(message) }
+    }
+
+    /// A message the player posts by itself; errors stand out
+    pub fn notice(title: &str, description: Option<&str>) -> Self {
+        let accent = if title == "Error" { ERROR_ACCENT } else { ACCENT };
+        let reply = Self { accent, ..Self::new(title) };
+        match description {
+            Some(description) => reply.description(description),
+            None => reply,
+        }
     }
 
     pub fn description(mut self, description: impl Into<String>) -> Self {
@@ -62,35 +103,67 @@ impl Reply {
         self
     }
 
+    pub fn ephemeral(mut self) -> Self {
+        self.ephemeral = true;
+        self
+    }
+
     pub fn button(mut self, button: CreateButton<'static>) -> Self {
         self.buttons.push(button);
         self
     }
 
-    pub fn menu(mut self, menu: CreateSelectMenu<'static>) -> Self {
-        self.menus.push(menu);
+    pub fn block(mut self, block: Block) -> Self {
+        self.blocks.push(block);
         self
     }
 
-    fn components(&self) -> Vec<CreateComponent<'static>> {
-        let menus = self.menus.iter().map(|menu| CreateActionRow::SelectMenu(menu.clone()));
-        let buttons = self.buttons.chunks(BUTTONS_PER_ROW).map(|row| CreateActionRow::buttons(row.to_vec()));
-        menus.chain(buttons).map(CreateComponent::ActionRow).collect()
+    fn flags(&self) -> MessageFlags {
+        let ephemeral = if self.ephemeral { MessageFlags::EPHEMERAL } else { MessageFlags::empty() };
+        MessageFlags::IS_COMPONENTS_V2 | ephemeral
     }
 
-    async fn parts(&self) -> (CreateEmbed<'static>, Option<CreateAttachment<'static>>) {
-        let embed = embed(&self.title, self.description.as_deref());
-        let Some(path) = &self.thumbnail else { return (embed, None) };
+    /// The panel; `thumbnail` says whether the picture is attached as [`THUMBNAIL_NAME`]
+    fn components(&self, thumbnail: bool) -> Vec<CreateComponent<'static>> {
+        let heading = CreateTextDisplay::new(self.heading());
+        let heading = if thumbnail {
+            let picture = CreateThumbnail::new(CreateUnfurledMediaItem::new(format!("attachment://{THUMBNAIL_NAME}")));
+            let section = vec![CreateSectionComponent::TextDisplay(heading)];
+            CreateContainerComponent::Section(CreateSection::new(section, CreateSectionAccessory::Thumbnail(picture)))
+        } else {
+            CreateContainerComponent::TextDisplay(heading)
+        };
+        let rows = self
+            .buttons
+            .chunks(BUTTONS_PER_ROW)
+            .map(|row| CreateContainerComponent::ActionRow(CreateActionRow::buttons(row.to_vec())));
+        let parts: Vec<_> = once(heading).chain(self.blocks.iter().map(Block::component)).chain(rows).collect();
+        vec![CreateComponent::Container(CreateContainer::new(parts).accent_colour(self.accent))]
+    }
+
+    fn heading(&self) -> String {
+        let title = format!("### {}", self.title);
+        match &self.description {
+            Some(description) => format!("{title}\n{}", truncate(description, TEXT_LIMIT)),
+            None => title,
+        }
+    }
+
+    /// The panel, and the picture it shows when there is one
+    async fn parts(&self) -> (Vec<CreateComponent<'static>>, Option<CreateAttachment<'static>>) {
+        let Some(path) = &self.thumbnail else { return (self.components(false), None) };
         match tokio::fs::read(path).await {
-            Ok(image) => (
-                embed.thumbnail(format!("attachment://{THUMBNAIL_NAME}"), None),
-                Some(CreateAttachment::bytes(image, THUMBNAIL_NAME)),
-            ),
+            Ok(image) => (self.components(true), Some(CreateAttachment::bytes(image, THUMBNAIL_NAME))),
             Err(error) => {
                 tracing::warn!("reading the thumbnail {} failed: {error}", path.display());
-                (embed, None)
+                (self.components(false), None)
             }
         }
+    }
+
+    /// The message to post in a channel (without a picture)
+    pub fn message(&self) -> CreateMessage<'static> {
+        CreateMessage::new().flags(MessageFlags::IS_COMPONENTS_V2).components(self.components(false))
     }
 }
 
@@ -159,7 +232,9 @@ impl<'a> Responder<'a> {
         if self.answer() != Answer::Deferred {
             return;
         }
-        let message = EditInteractionResponse::new().embed(embed(title, Some(status)));
+        let reply = Reply::new(title).description(status);
+        let message =
+            EditInteractionResponse::new().flags(MessageFlags::IS_COMPONENTS_V2).components(reply.components(false));
         if let Err(error) = message.execute(self.http, self.token).await {
             tracing::warn!("showing the status {status:?} failed: {error}");
         }
@@ -191,8 +266,8 @@ impl<'a> Responder<'a> {
     /// Replaces the message of the button that was pressed
     pub async fn update_message(&self, reply: Reply) {
         self.set_answer(Answer::Sent);
-        let (embed, _) = reply.parts().await;
-        let message = CreateInteractionResponseMessage::new().embed(embed).components(reply.components());
+        let (components, _) = reply.parts().await;
+        let message = CreateInteractionResponseMessage::new().flags(reply.flags()).components(components);
         let update = CreateInteractionResponse::UpdateMessage(message);
         if let Err(error) = update.execute(self.http, self.id, self.token).await {
             tracing::error!("updating the message {:?} failed: {error}", reply.title);
@@ -212,11 +287,8 @@ impl<'a> Responder<'a> {
     }
 
     async fn respond(&self, reply: &Reply) -> serenity::Result<()> {
-        let (embed, thumbnail) = reply.parts().await;
-        let mut message = CreateInteractionResponseMessage::new()
-            .embed(embed)
-            .ephemeral(reply.ephemeral)
-            .components(reply.components());
+        let (components, thumbnail) = reply.parts().await;
+        let mut message = CreateInteractionResponseMessage::new().flags(reply.flags()).components(components);
         if let Some(thumbnail) = thumbnail {
             message = message.add_file(thumbnail);
         }
@@ -224,11 +296,8 @@ impl<'a> Responder<'a> {
     }
 
     async fn follow_up(&self, reply: &Reply) -> serenity::Result<()> {
-        let (embed, thumbnail) = reply.parts().await;
-        let mut message = CreateInteractionResponseFollowup::new()
-            .embed(embed)
-            .ephemeral(reply.ephemeral)
-            .components(reply.components());
+        let (components, thumbnail) = reply.parts().await;
+        let mut message = CreateInteractionResponseFollowup::new().flags(reply.flags()).components(components);
         if let Some(thumbnail) = thumbnail {
             message = message.add_file(thumbnail);
         }
@@ -255,20 +324,21 @@ impl AnswerEditor {
 }
 
 async fn edit_answer(http: &Http, token: &str, reply: &Reply) -> serenity::Result<()> {
-    let (embed, thumbnail) = reply.parts().await;
-    let mut message = EditInteractionResponse::new().embed(embed).components(reply.components()).clear_attachments();
+    let (components, thumbnail) = reply.parts().await;
+    let mut message =
+        EditInteractionResponse::new().flags(MessageFlags::IS_COMPONENTS_V2).components(components).clear_attachments();
     if let Some(thumbnail) = thumbnail {
         message = message.new_attachment(thumbnail);
     }
     message.execute(http, token).await.map(drop)
 }
 
-/// The entries numbered, as many as fit in an embed, then how many more there are
+/// The entries numbered, as many as fit in a message, then how many more there are
 pub fn numbered_list(entries: &[String], heading: &str) -> String {
     let mut output = heading.to_owned();
     for (index, entry) in entries.iter().enumerate() {
         let line = format!("{}. {entry}\n\n", index + 1);
-        if output.len() + line.len() > DESCRIPTION_LIMIT - MORE_SUFFIX_RESERVE {
+        if output.len() + line.len() > LIST_LIMIT - MORE_SUFFIX_RESERVE {
             return output + &format!("**And {} more...**", entries.len() - index);
         }
         output += &line;
@@ -334,6 +404,11 @@ pub fn discography_added(user: &str, artist: &str, albums: &[Album], cover: Path
         .thumbnail(cover)
 }
 
+/// "1 song", "2 songs"
+pub fn songs(count: usize) -> String {
+    if count == 1 { "1 song".into() } else { format!("{count} songs") }
+}
+
 pub fn songs_and_duration(song_count: u32, seconds: u32) -> String {
     format!("{song_count} songs ({})", duration(seconds))
 }
@@ -354,7 +429,7 @@ mod tests {
     fn lists_what_fits() {
         let entries = vec!["x".repeat(1000); 10];
         let list = numbered_list(&entries, "");
-        assert!(list.len() <= DESCRIPTION_LIMIT);
-        assert!(list.ends_with("**And 6 more...**"));
+        assert!(list.len() <= LIST_LIMIT);
+        assert!(list.ends_with("**And 8 more...**"));
     }
 }

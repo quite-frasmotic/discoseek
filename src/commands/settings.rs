@@ -11,7 +11,7 @@ use super::{Invocation, connections};
 use crate::app::App;
 use crate::player::{AutoplayMode, Player};
 use crate::settings::{GuildSettings, Setting};
-use crate::ui::{Reply, Responder};
+use crate::ui::{Block, Reply, Responder};
 
 /// Components of the settings message have ids "settings:<setting id>"
 pub const ID_PREFIX: &str = "settings:";
@@ -19,8 +19,12 @@ const AUTOPLAY_ID: &str = "settings:autoplay";
 const BLACKLIST_ID: &str = "settings:jammer_blacklist";
 /// The most users a Discord user menu can hold
 const MAX_BLACKLISTED: u8 = 25;
-const AUTOPLAY_MODES: [(AutoplayMode, &str); 3] =
-    [(AutoplayMode::None, "None"), (AutoplayMode::Random, "Random"), (AutoplayMode::Similar, "Similar")];
+/// Each mode, its menu value and how the menu shows it
+const AUTOPLAY_MODES: [(AutoplayMode, &str, &str); 3] = [
+    (AutoplayMode::None, "None", "Off: stop when the queue ends"),
+    (AutoplayMode::Random, "Random", "Random songs from the library"),
+    (AutoplayMode::Similar, "Similar", "Songs similar to the last one"),
+];
 
 pub async fn show(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     invocation.responder.send(settings_reply(&invocation.player().settings())).await;
@@ -80,11 +84,7 @@ async fn stop_jamming(app: &App, guild: GuildId, blacklist: &[UserId]) {
 }
 
 fn autoplay_mode(value: Option<&str>) -> AutoplayMode {
-    AUTOPLAY_MODES.into_iter().find(|(_, name)| Some(*name) == value).map_or(AutoplayMode::None, |(mode, _)| mode)
-}
-
-fn autoplay_name(mode: AutoplayMode) -> &'static str {
-    AUTOPLAY_MODES.into_iter().find(|(known, _)| *known == mode).map_or("None", |(_, name)| name)
+    AUTOPLAY_MODES.into_iter().find(|(_, name, _)| Some(*name) == value).map_or(AutoplayMode::None, |(mode, ..)| mode)
 }
 
 /// Saves a submitted connection form and shows the settings with it
@@ -102,50 +102,49 @@ pub async fn save_form(app: &Arc<App>, responder: &Responder<'_>, modal: &ModalI
 }
 
 fn settings_reply(settings: &GuildSettings) -> Reply {
-    let reply = Reply { ephemeral: true, ..Reply::new("Settings").description(description(settings)) };
-    let reply = reply.menu(autoplay_menu(settings.default_autoplay)).menu(blacklist_menu(&settings.jammer_blacklist));
-    let reply = Setting::ALL.into_iter().fold(reply, |reply, setting| reply.button(toggle_button(setting, settings)));
-    connections::buttons().into_iter().fold(reply, Reply::button)
+    let reply = Reply::new("Settings").description("-# Changes apply right away").ephemeral();
+    let toggles = Setting::ALL.into_iter().map(|setting| toggle_block(setting, settings));
+    let playback = group("Playback").into_iter().chain(toggles).chain([
+        Block::Text(named("Default autoplay", "What plays when the queue runs out, each time the bot joins")),
+        Block::Menu(autoplay_menu(settings.default_autoplay)),
+    ]);
+    let connections = group("Connections").into_iter().chain(connections::blocks(settings));
+    let jammer = group("Jammer").into_iter().chain([
+        Block::Text(named("Can't be jammed", "Users /jammer leaves alone")),
+        Block::Menu(blacklist_menu(&settings.jammer_blacklist)),
+    ]);
+    playback.chain(connections).chain(jammer).fold(reply, Reply::block)
 }
 
-fn description(settings: &GuildSettings) -> String {
-    let toggles = Setting::ALL.into_iter().map(|setting| {
-        let state = if setting.is_on(settings) { "On" } else { "Off" };
-        format!("**{}**: {state}\n{}", setting.label(), setting.description())
-    });
-    let blacklist = settings.jammer_blacklist.iter().map(|user| format!("<@{user}>")).collect::<Vec<_>>();
-    let blacklist = if blacklist.is_empty() { "Nobody".to_owned() } else { blacklist.join(", ") };
-    let menus = [
-        format!(
-            "**Default autoplay**: {}\nThe autoplay mode when the bot joins a voice channel",
-            autoplay_name(settings.default_autoplay)
-        ),
-        format!("**Jammer blacklist**: {blacklist}\nUsers who cannot be jammed with /jammer"),
-    ];
-    toggles.chain(menus).chain(connections::describe(settings)).collect::<Vec<_>>().join("\n\n")
+/// The start of a group of settings, divided from the one above
+fn group(name: &str) -> [Block; 2] {
+    [Block::Separator, Block::Text(format!("### {name}"))]
+}
+
+/// A setting's name and what it does
+fn named(name: &str, hint: &str) -> String {
+    format!("**{name}**\n-# {hint}")
+}
+
+fn toggle_block(setting: Setting, settings: &GuildSettings) -> Block {
+    let (label, style) =
+        if setting.is_on(settings) { ("On ✓", ButtonStyle::Success) } else { ("Off", ButtonStyle::Secondary) };
+    let button = CreateButton::new(format!("{ID_PREFIX}{}", setting.id())).label(label).style(style);
+    Block::WithButton(named(setting.label(), setting.description()), button)
 }
 
 fn autoplay_menu(current: AutoplayMode) -> CreateSelectMenu<'static> {
     let options: Vec<_> = AUTOPLAY_MODES
         .into_iter()
-        .map(|(mode, name)| CreateSelectMenuOption::new(name, name).default_selection(mode == current))
+        .map(|(mode, name, label)| CreateSelectMenuOption::new(label, name).default_selection(mode == current))
         .collect();
     CreateSelectMenu::new(AUTOPLAY_ID, CreateSelectMenuKind::String { options: options.into() })
-        .placeholder("Default autoplay")
 }
 
 fn blacklist_menu(blacklist: &[UserId]) -> CreateSelectMenu<'static> {
     let default_users = Some(blacklist.to_vec().into());
     CreateSelectMenu::new(BLACKLIST_ID, CreateSelectMenuKind::User { default_users })
-        .placeholder("Jammer blacklist: nobody")
+        .placeholder("Nobody")
         .min_values(0)
         .max_values(MAX_BLACKLISTED)
-}
-
-fn toggle_button(setting: Setting, settings: &GuildSettings) -> CreateButton<'static> {
-    let (action, style) =
-        if setting.is_on(settings) { ("Turn off", ButtonStyle::Secondary) } else { ("Turn on", ButtonStyle::Success) };
-    CreateButton::new(format!("{ID_PREFIX}{}", setting.id()))
-        .label(format!("{action}: {}", setting.label()))
-        .style(style)
 }

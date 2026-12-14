@@ -14,7 +14,7 @@ use crate::file_host::{DEFAULT_EXPIRY, FileHost, LITTERBOX_EXPIRIES};
 use crate::secret::Secret;
 use crate::settings::GuildSettings;
 use crate::subsonic::{Login, Subsonic};
-use crate::ui::Responder;
+use crate::ui::{Block, Responder};
 
 const LIBRARY_ID: &str = "settings:library";
 const FILE_HOST_ID: &str = "settings:file_host";
@@ -24,21 +24,23 @@ const KEEP_SECRET: &str = "Leave empty to keep the current one. Shown while you 
 const HOSTS: [(&str, &str); 3] =
     [("zipline", "Zipline (your own instance)"), ("litterbox", "Litterbox (no account needed)"), ("none", "None")];
 
-pub fn buttons() -> [CreateButton<'static>; 2] {
-    let button = |id: &'static str, label: &'static str| CreateButton::new(id).label(label).style(ButtonStyle::Primary);
-    [button(LIBRARY_ID, "Music library"), button(FILE_HOST_ID, "File host")]
-}
-
-/// The lines of the settings message about the connections
-pub fn describe(settings: &GuildSettings) -> [String; 2] {
+/// The rows of the settings message about the connections, each with its "Edit" button
+pub fn blocks(settings: &GuildSettings) -> [Block; 2] {
     let library = settings.library.as_ref().map_or_else(
         || "Not set: songs are only found on Soulseek and YouTube".to_owned(),
         |library| format!("{} (as {})", library.server, library.user),
     );
     let host = settings.file_host.as_ref().map_or_else(|| "Not set".to_owned(), FileHost::describe);
+    let edit = |id: &'static str| CreateButton::new(id).label("Edit").style(ButtonStyle::Secondary);
     [
-        format!("**Music library**: {library}\nThe Subsonic server songs are played from"),
-        format!("**File host**: {host}\nWhere downloads too large for Discord are uploaded"),
+        Block::WithButton(
+            format!("**Music library**\n{library}\n-# The Subsonic server songs are played from"),
+            edit(LIBRARY_ID),
+        ),
+        Block::WithButton(
+            format!("**File host**\n{host}\n-# Where downloads too large for Discord are uploaded"),
+            edit(FILE_HOST_ID),
+        ),
     ]
 }
 

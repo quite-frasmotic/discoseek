@@ -34,7 +34,7 @@ pub async fn jammer(invocation: &Invocation<'_>) -> anyhow::Result<()> {
             .description("Their voice is played back to them as they speak. Use /jammer on them again to stop."),
         Toggled::Off => Reply::new(format!("Speech jammer off for {name}")),
     };
-    invocation.responder.send(Reply { ephemeral: true, ..reply }).await;
+    invocation.responder.send(reply.ephemeral()).await;
     Ok(())
 }
 

@@ -1,11 +1,12 @@
 //! Commands that change the queue by place, and the history of played tracks.
 
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
 use serenity::all::{ButtonStyle, CreateButton};
 
 use super::Invocation;
-use crate::ui::{self, Reply};
+use crate::ui::{self, Block, Reply};
 
 /// /move "5 2" (or "52"): moves the 5th queued track to the 2nd place
 pub async fn move_track(invocation: &Invocation<'_>) -> anyhow::Result<()> {
@@ -34,7 +35,7 @@ pub async fn remove(invocation: &Invocation<'_>) -> anyhow::Result<()> {
         return invocation.refuse("Those positions are not in the queue.").await;
     }
     let entries: Vec<String> = removed.iter().map(|track| track.info().summary()).collect();
-    let title = format!("{} removed {} from the queue", invocation.user_name(), songs(removed.len()));
+    let title = format!("{} removed {} from the queue", invocation.user_name(), ui::songs(removed.len()));
     invocation.responder.send(Reply::new(title).description(ui::numbered_list(&entries, ""))).await;
     Ok(())
 }
@@ -45,20 +46,15 @@ pub async fn history(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     if played.is_empty() {
         return invocation.refuse("Nothing was played yet.").await;
     }
-    let entries: Vec<String> = played.iter().map(|track| track.info().summary()).collect();
-    let reply = Reply::new("Recently played").description(ui::numbered_list(&entries, ""));
-    let buttons = played.iter().zip(1..).map(|(track, number)| {
-        CreateButton::new(track.download_id())
-            .label(number.to_string())
-            .emoji(ui::DOWNLOAD_EMOJI)
-            .style(ButtonStyle::Secondary)
+    let mut shown = HashSet::new();
+    // A message cannot hold two buttons with one id: a song played twice is listed once
+    let rows = played.iter().filter(|track| shown.insert(track.download_id())).zip(1..).map(|(track, number)| {
+        let button = CreateButton::new(track.download_id()).emoji(ui::DOWNLOAD_EMOJI).style(ButtonStyle::Secondary);
+        Block::WithButton(format!("**{number}.** {}", track.info().summary()), button)
     });
-    invocation.responder.send(buttons.fold(reply, Reply::button)).await;
+    let reply = Reply::new("Recently played").description("-# The latest first; ⬇ downloads a song");
+    invocation.responder.send(rows.fold(reply, Reply::block)).await;
     Ok(())
-}
-
-fn songs(count: usize) -> String {
-    if count == 1 { "1 song".into() } else { format!("{count} songs") }
 }
 
 /// Two places from 1, as "5 2" (any separator) or as two digits "52"; from 0

@@ -5,6 +5,8 @@ mod playback;
 mod state;
 mod voice_status;
 
+pub use collection::CollectionProgress;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -57,7 +59,7 @@ struct PlayerState {
     autoplay: AutoplayMode,
     settings: GuildSettings,
     notifier: Option<Notifier>,
-    collection: Option<AbortHandle>,
+    collection: Option<collection::Collection>,
     /// Played tracks, the latest first
     history: VecDeque<Track>,
     /// Clears the queue when the bot does not come back after /stop
@@ -101,7 +103,7 @@ impl Player {
         let mut state = self.state();
         state.queue.clear();
         if let Some(collection) = state.collection.take() {
-            collection.abort();
+            collection.task.abort();
         }
     }
 
@@ -217,7 +219,7 @@ impl Player {
     }
 
     pub fn is_adding_collection(&self) -> bool {
-        self.state().collection.as_ref().is_some_and(|collection| !collection.is_finished())
+        self.state().collection.as_ref().is_some_and(|collection| !collection.task.is_finished())
     }
 
     /// Forgets (and stops) the track that played in a voice connection that is gone
@@ -240,7 +242,7 @@ impl Player {
             tracing::warn!("cannot send player notification {title:?}: no channel set");
             return;
         };
-        let message = serenity::all::CreateMessage::new().embed(ui::embed(title, description));
+        let message = ui::Reply::notice(title, description).message();
         if let Err(error) = notifier.channel.send_message(&notifier.http, message).await {
             tracing::error!("sending player notification {title:?} failed: {error}");
         }

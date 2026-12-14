@@ -1,13 +1,15 @@
 //! Commands that control playback and show the queue.
 
+use std::time::UNIX_EPOCH;
+
 use serenity::all::GuildId;
 use songbird::tracks::{PlayMode, TrackState};
 
 use super::Invocation;
 use crate::app::App;
-use crate::player::AutoplayMode;
+use crate::player::{AutoplayMode, CollectionProgress};
 use crate::track::{Track, duration};
-use crate::ui::{self, Reply, TrackCard};
+use crate::ui::{self, Block, Reply, TrackCard};
 
 const NOTHING_PLAYING_MESSAGE: &str = "No track is playing.";
 
@@ -105,13 +107,40 @@ pub async fn download(invocation: &Invocation<'_>) -> anyhow::Result<()> {
 
 pub async fn show_queue(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     let player = invocation.player();
-    let now_playing =
-        player.current().map(|track| format!("**Now Playing:**\n{}\n\n", track.info().summary())).unwrap_or_default();
-    let entries: Vec<String> = player.queue().iter().map(|track| track.info().summary()).collect();
-    let list = ui::numbered_list(&entries, &now_playing);
-    let description = if list.is_empty() { "Queue is empty!".to_owned() } else { list };
-    invocation.responder.send(Reply::new("Queue").description(description)).await;
+    let reply = match player.current() {
+        Some(track) => {
+            let card = super::play::track_card(invocation.app, invocation.guild, track).await;
+            Reply::new("Now playing").description(card.track.info().summary()).thumbnail(card.cover)
+        }
+        None => Reply::new("Queue").description("Nothing is playing."),
+    };
+    let queue: Vec<String> = player.queue().iter().map(|track| track.info().summary()).collect();
+    let up_next = match queue.len() {
+        0 => "**Up next**\nThe queue is empty.".to_owned(),
+        count => ui::numbered_list(&queue, &format!("**Up next** · {}\n", ui::songs(count))),
+    };
+    let reply = reply.block(Block::Separator).block(Block::Text(up_next));
+    let reply = match player.collection_progress() {
+        Some(progress) => reply.block(Block::Separator).block(Block::Text(collection_status(&progress))),
+        None => reply,
+    };
+    invocation.responder.send(reply).await;
     Ok(())
+}
+
+/// How far the playlist or album being added is
+fn collection_status(progress: &CollectionProgress) -> String {
+    let started = progress.started.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    let failed = match progress.failed {
+        0 => String::new(),
+        failed => format!(", {failed} could not be downloaded"),
+    };
+    format!(
+        "**Adding {}**\n{} added so far{failed} · started <t:{started}:R>\n-# Songs join the queue as they finish \
+         downloading; /clear stops it",
+        progress.description,
+        ui::songs(progress.added),
+    )
 }
 
 pub async fn clear(invocation: &Invocation<'_>) -> anyhow::Result<()> {
