@@ -124,7 +124,7 @@ All settings are read from the environment or from `data.env` (see `data.env.exa
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `NORMALIZE_AUDIO` | EBU R128 loudness normalisation; `0` uses ReplayGain tags only | `1` |
+| `NORMALIZE_AUDIO` | EBU R128 loudness normalisation: each song is measured once (library songs while they first play, saved in `data/library_loudness.json`) and normalised on the fly until then; `0` uses ReplayGain tags only | `1` |
 | `LOUDNORM_I` | Target loudness in LUFS | `-16` |
 | `LOUDNORM_TP` | True peak limit in dBTP | `-1.5` |
 | `LOUDNORM_LRA` | Loudness range | `11` |

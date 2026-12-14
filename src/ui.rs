@@ -10,7 +10,7 @@ use serenity::all::{
     EditInteractionResponse, Http, InteractionId,
 };
 
-use crate::audio::Normalizer;
+use crate::audio::Normalisation;
 use crate::subsonic::{Album, Playlist};
 use crate::track::{Track, duration};
 
@@ -236,20 +236,17 @@ pub struct TrackCard {
     pub cover: PathBuf,
     /// Where playback is, for the playing track
     pub progress: Option<String>,
+    pub normalisation: Option<Normalisation>,
 }
 
 impl TrackCard {
-    pub fn new(title: String, track: Track, cover: PathBuf) -> Self {
-        Self { title, track, cover, progress: None }
-    }
-
-    pub fn reply(&self, normalizer: Normalizer) -> Reply {
+    pub fn reply(&self) -> Reply {
         let info = self.track.info();
         let lines = [
             info.summary(),
             self.progress.clone().unwrap_or_default(),
             self.track.quality(),
-            loudness_line(&self.track, normalizer).unwrap_or_default(),
+            self.normalisation.map(normalisation_line).unwrap_or_default().into(),
         ];
         let description = lines.into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
         let download = CreateButton::new(self.track.download_id())
@@ -260,19 +257,12 @@ impl TrackCard {
     }
 }
 
-/// How the loudness of a fetched song is normalised: on the fly until it is measured. `None` for library
-/// songs (always on the fly), and when loudness normalisation is off.
-fn loudness_line(track: &Track, normalizer: Normalizer) -> Option<String> {
-    let Track::Fetched(song) = track else { return None };
-    if !normalizer.measures() {
-        return None;
+fn normalisation_line(normalisation: Normalisation) -> &'static str {
+    match normalisation {
+        Normalisation::Measuring => "🔊 Normalising the loudness on the fly while it is measured...",
+        Normalisation::Full => "🔊 Fully normalised",
+        Normalisation::OnTheFly => "🔊 The loudness could not be measured: normalised on the fly",
     }
-    let line = match (song.is_settled(), song.loudness()) {
-        (false, _) => "🔊 Normalising the loudness on the fly while it is measured...",
-        (true, Some(_)) => "🔊 Fully normalised",
-        (true, None) => "🔊 The loudness could not be measured: normalised on the fly",
-    };
-    Some(line.into())
 }
 
 pub fn album_added(user: &str, album: &Album, cover: PathBuf) -> Reply {

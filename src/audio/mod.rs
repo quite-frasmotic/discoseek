@@ -5,5 +5,5 @@ mod loudness;
 mod source;
 
 pub use live::{BYTES_PER_FRAME, live_input};
-pub use loudness::{Loudness, Normalizer};
+pub use loudness::{Loudness, Normalisation, Normalizer};
 pub use source::{Decoder, SwapHandle, SwappableStream};

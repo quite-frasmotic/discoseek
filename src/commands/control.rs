@@ -64,9 +64,8 @@ pub async fn now_playing(invocation: &Invocation<'_>) -> anyhow::Result<()> {
         Some(handle) => Some(progress_line(&handle.get_info().await?, track.info().duration)),
         None => Some("Starting...".into()),
     };
-    let cover = super::play::cover_of(invocation.app, &track).await;
-    let card = TrackCard { progress, ..TrackCard::new("Now playing".into(), track, cover) };
-    invocation.responder.send(card.reply(invocation.app.normalizer)).await;
+    let card = super::play::track_card(invocation.app, "Now playing".into(), track).await;
+    invocation.responder.send(TrackCard { progress, ..card }.reply()).await;
     Ok(())
 }
 

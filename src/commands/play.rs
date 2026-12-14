@@ -9,9 +9,10 @@ use tokio::sync::watch;
 use super::Invocation;
 use super::status::with_status;
 use crate::app::App;
-use crate::audio::Normalizer;
+use crate::audio::Normalisation;
+use crate::library_loudness;
 use crate::player::Player;
-use crate::sockseek::{FetchedSong, Fetcher, Link, LinkKind, SongStream};
+use crate::sockseek::{Fetcher, Link, LinkKind, SongStream};
 use crate::subsonic::SearchCounts;
 use crate::track::Track;
 use crate::ui::{self, AnswerEditor, Reply, TrackCard};
@@ -169,29 +170,42 @@ async fn start_collection(
 
 /// Tells that a track was queued (`action` says how), and starts it when nothing plays
 pub async fn track_added(invocation: &Invocation<'_>, player: &Arc<Player>, track: Track, action: &str) {
-    let cover = cover_of(invocation.app, &track).await;
-    let added = TrackCard::new(format!("{} {action}", invocation.user_name()), track, cover);
-    let normalizer = invocation.app.normalizer;
-    invocation.responder.send(added.reply(normalizer)).await;
-    if let Track::Fetched(song) = &added.track
-        && normalizer.measures()
-        && !song.is_settled()
-    {
-        let editor = AnswerEditor::new(invocation.ctx.http.clone(), invocation.command.token.to_string());
-        tokio::spawn(update_when_measured(editor, song.clone(), added, normalizer));
+    let app = invocation.app;
+    if let Track::Library(song) = &track {
+        library_loudness::start_measuring(app, &song.id);
     }
-    invocation.app.evict_cache();
-    player.play_next(invocation.app).await;
+    let card = track_card(app, format!("{} {action}", invocation.user_name()), track).await;
+    invocation.responder.send(card.reply()).await;
+    if card.normalisation == Some(Normalisation::Measuring) {
+        let editor = AnswerEditor::new(invocation.ctx.http.clone(), invocation.command.token.to_string());
+        tokio::spawn(update_when_measured(editor, app.clone(), card));
+    }
+    app.evict_cache();
+    player.play_next(app).await;
 }
 
-/// Updates the message once the song is downloaded and its loudness measured
-async fn update_when_measured(editor: AnswerEditor, song: Arc<FetchedSong>, added: TrackCard, normalizer: Normalizer) {
-    song.settled().await;
-    let added = TrackCard { cover: song.cover_file(), ..added };
-    editor.edit(&added.reply(normalizer)).await;
+/// A message about the track, with its cover and how its loudness is normalised
+pub async fn track_card(app: &App, title: String, track: Track) -> TrackCard {
+    TrackCard {
+        title,
+        cover: cover_of(app, &track).await,
+        progress: None,
+        normalisation: app.normalisation_of(&track),
+        track,
+    }
 }
 
-pub async fn cover_of(app: &App, track: &Track) -> PathBuf {
+/// Updates the message once the song is measured (and downloaded)
+async fn update_when_measured(editor: AnswerEditor, app: Arc<App>, card: TrackCard) {
+    match &card.track {
+        Track::Fetched(song) => drop(song.settled().await),
+        Track::Library(song) => drop(library_loudness::measure(&app, &song.id).await),
+    }
+    let card = track_card(&app, card.title, card.track).await;
+    editor.edit(&card.reply()).await;
+}
+
+async fn cover_of(app: &App, track: &Track) -> PathBuf {
     match track {
         Track::Library(song) => app.subsonic.cover_file(song.cover_id.as_deref()).await,
         Track::Fetched(song) => song.cover_file(),

@@ -7,3 +7,4 @@ services:
       - .env
     volumes:
       - ${DOCKER_DATA_DIR}/sockseek/discoseek:/sockseek
+      - ${DOCKER_DATA_DIR}/discoseek:/app/data

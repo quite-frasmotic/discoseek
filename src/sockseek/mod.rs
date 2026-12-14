@@ -5,7 +5,6 @@ mod cache;
 mod collection;
 mod daemon;
 mod fetch;
-mod inflight;
 mod links;
 mod media;
 mod song;

@@ -4,5 +4,5 @@
 .env
 data.env
 cache/
-guild_state.json
+/data/
 *.log

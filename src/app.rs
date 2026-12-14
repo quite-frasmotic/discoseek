@@ -6,14 +6,18 @@ use std::sync::Arc;
 use serenity::all::{ChannelId, GuildId};
 use songbird::Songbird;
 
-use crate::audio::Normalizer;
+use crate::audio::{Normalisation, Normalizer};
 use crate::config::Config;
 use crate::jammer::Jammers;
+use crate::library_loudness::LibraryLoudness;
 use crate::player::Players;
 use crate::sockseek::Fetcher;
 use crate::subsonic::Subsonic;
+use crate::track::Track;
 
-const STATE_FILE: &str = "guild_state.json";
+/// Where the bot keeps what it saves; mounted as a volume in Docker
+pub const DATA_DIR: &str = "data";
+const STATE_FILE: &str = "data/guild_state.json";
 
 pub struct App {
     pub config: Config,
@@ -25,6 +29,7 @@ pub struct App {
     pub songbird: Arc<Songbird>,
     pub players: Players,
     pub jammers: Arc<Jammers>,
+    pub library_loudness: LibraryLoudness,
 }
 
 impl App {
@@ -45,14 +50,31 @@ impl App {
             songbird: Songbird::serenity(),
             players,
             jammers: Arc::default(),
+            library_loudness: LibraryLoudness::load(),
         }))
     }
 
     pub fn save_state(&self) {
-        match self.players.save(Path::new(STATE_FILE)) {
+        let saved = std::fs::create_dir_all(DATA_DIR).map_err(anyhow::Error::from);
+        match saved.and_then(|()| self.players.save(Path::new(STATE_FILE))) {
             Ok(()) => tracing::info!("queues saved"),
             Err(error) => tracing::error!("saving the queues failed: {error:#}"),
         }
+    }
+
+    /// How the track's loudness is normalised; `None` when normalisation is off
+    pub fn normalisation_of(&self, track: &Track) -> Option<Normalisation> {
+        if !self.normalizer.measures() {
+            return None;
+        }
+        let state = match track {
+            Track::Fetched(song) if !song.is_settled() => Normalisation::Measuring,
+            Track::Fetched(song) if song.loudness().is_some() => Normalisation::Full,
+            Track::Library(song) if self.library_loudness.get(&song.id).is_some() => Normalisation::Full,
+            Track::Library(song) if self.library_loudness.is_measuring(&song.id) => Normalisation::Measuring,
+            _ => Normalisation::OnTheFly,
+        };
+        Some(state)
     }
 
     /// The voice channel the bot is connected to in the guild

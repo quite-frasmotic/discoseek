@@ -6,3 +6,4 @@ cache
 *.log
 .env
 data.env
+data

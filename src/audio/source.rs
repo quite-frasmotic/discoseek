@@ -30,16 +30,16 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// A song streamed over HTTP
-    pub fn url(url: &str, filter: String) -> Self {
-        let input_options = RECONNECT_OPTIONS.iter().map(|&option| option.into()).collect();
+    /// A song streamed over HTTP, from `start` bytes of decoded audio on
+    pub fn url(url: &str, start: u64, filter: String) -> Self {
+        let mut input_options: Vec<String> = RECONNECT_OPTIONS.iter().map(|&option| option.into()).collect();
+        input_options.extend(seek_options(start));
         Self { input_options, input: url.into(), filter }
     }
 
     /// A file, from `start` bytes of decoded audio on
     pub fn file(path: &std::path::Path, start: u64, filter: String) -> Self {
-        let seconds = start as f64 / BYTES_PER_SECOND as f64;
-        Self { input_options: vec!["-ss".into(), format!("{seconds:.6}")], input: path.into(), filter }
+        Self { input_options: seek_options(start).into(), input: path.into(), filter }
     }
 
     /// A download in progress, read as it grows; it ends when the file has not grown for `stall`
@@ -255,6 +255,11 @@ impl AsyncRead for SwappableStream {
             }
         }
     }
+}
+
+fn seek_options(start: u64) -> [String; 2] {
+    let seconds = start as f64 / BYTES_PER_SECOND as f64;
+    ["-ss".into(), format!("{seconds:.6}")]
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

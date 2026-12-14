@@ -1,10 +1,10 @@
 //! Loudness normalisation (EBU R128 loudnorm).
 //!
-//! Library songs are streamed, so they are normalised in a single pass. Fetched songs are measured in the
-//! background after they are downloaded; until then they are normalised in a single pass, then playback
-//! continues from the same position with the measurement (two-pass loudnorm, linear gain).
+//! A song is measured once in the background: a fetched song after it is downloaded, a library song from a
+//! second stream while it plays. Until then it is normalised on the fly (single pass), then playback continues
+//! from the same position with the measurement (two-pass loudnorm, linear gain).
 
-use std::path::Path;
+use std::ffi::OsStr;
 use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -37,6 +37,17 @@ struct LoudnormReport {
     input_lra: String,
     input_thresh: String,
     target_offset: String,
+}
+
+/// How a song's loudness is normalised
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Normalisation {
+    /// On the fly, until the song is measured
+    Measuring,
+    /// With the song's measurement
+    Full,
+    /// On the fly, as the song could not be measured
+    OnTheFly,
 }
 
 #[derive(Clone, Copy)]
@@ -75,21 +86,17 @@ impl Normalizer {
         }
     }
 
-    /// Measures a file; `None` when that failed or the file is silent
-    pub async fn measure(&self, path: &Path) -> Option<Loudness> {
-        match self.loudnorm_report(path).await {
-            Ok(measured) => Some(measured).filter(Loudness::is_finite),
-            Err(error) => {
-                tracing::warn!("loudness measurement of {} failed: {error}", path.display());
-                None
-            }
-        }
+    /// Measures a file or URL; an error when that failed or the song is silent
+    pub async fn measure(&self, input: &OsStr) -> anyhow::Result<Loudness> {
+        let measured = self.loudnorm_report(input).await?;
+        anyhow::ensure!(measured.is_finite(), "the song is silent");
+        Ok(measured)
     }
 
-    async fn loudnorm_report(&self, path: &Path) -> anyhow::Result<Loudness> {
+    async fn loudnorm_report(&self, input: &OsStr) -> anyhow::Result<Loudness> {
         let measurement = Command::new("ffmpeg")
             .args(["-hide_banner", "-nostats", "-nostdin", "-i"])
-            .arg(path)
+            .arg(input)
             .args(["-vn", "-af", &format!("loudnorm={}:print_format=json", self.target()), "-f", "null", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())

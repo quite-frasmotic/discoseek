@@ -10,13 +10,13 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::cache::{CacheMeta, SongCache};
 use super::daemon::{Daemon, Download, InputKind, Job, SearchMode, Watchers};
-use super::inflight::{Inflight, SharedTask};
 use super::media::{ArtworkFinder, Probe, cover_of};
 use super::song::SongState;
 use super::status::{FetchStatus, StatusSender};
 use super::{FetchedSong, LinkKind, Origin, Result, SockseekError, spotify};
 use crate::audio::{Loudness, Normalizer};
 use crate::config::SockseekConfig;
+use crate::inflight::{Inflight, SharedTask};
 
 /// Songs that are added as they finish downloading
 pub type SongStream = mpsc::Receiver<Result<Arc<FetchedSong>>>;
@@ -275,7 +275,10 @@ impl Fetcher {
             let fetcher = self.clone();
             let key = key.to_owned();
             async move {
-                let measured = fetcher.normalizer.measure(&path).await?;
+                let measured = fetcher.normalizer.measure(path.as_os_str()).await;
+                let measured =
+                    measured.inspect_err(|error| tracing::warn!("measuring {} failed: {error}", path.display()));
+                let measured = measured.ok()?;
                 let meta = CacheMeta { loudness: Some(measured), ..fetcher.cache.read_meta(&key) };
                 if let Err(error) = fetcher.cache.write_meta(&key, &meta) {
                     tracing::warn!("saving the loudness of {} failed: {error}", path.display());

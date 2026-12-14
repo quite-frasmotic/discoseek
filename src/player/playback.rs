@@ -10,6 +10,7 @@ use songbird::tracks::TrackHandle;
 use super::{AutoplayMode, Playback, Player};
 use crate::app::App;
 use crate::audio::{Decoder, SwapHandle, SwappableStream};
+use crate::library_loudness;
 use crate::sockseek::FetchedSong;
 use crate::track::Track;
 
@@ -23,11 +24,13 @@ enum Next {
     QueueEmpty(Option<Track>),
 }
 
-/// The audio of a track, and the handle to continue it from its finished file
+/// The audio of a track, and the handle to continue it from its finished file or with its measured loudness
 struct PreparedAudio {
     input: Input,
     swap: SwapHandle,
     from_growing_file: bool,
+    /// Normalised with the song's measurement from the start
+    measured: bool,
 }
 
 impl Player {
@@ -80,8 +83,15 @@ impl Player {
         let handle = call.lock().await.play_input(audio.input);
         self.watch_end(app, &handle);
         tracing::info!("started playing: {} by {}", track.info().title, track.info().artist);
-        if let Track::Fetched(song) = &track {
-            tokio::spawn(continue_from_finished_file(app.clone(), song.clone(), audio.swap, audio.from_growing_file));
+        match &track {
+            Track::Fetched(song) => {
+                let song = song.clone();
+                tokio::spawn(continue_from_finished_file(app.clone(), song, audio.swap, audio.from_growing_file));
+            }
+            Track::Library(song) if !audio.measured => {
+                tokio::spawn(continue_fully_normalised(app.clone(), song.id.clone(), audio.swap));
+            }
+            Track::Library(_) => {}
         }
         self.state().playback = Playback::Playing(track, handle);
         self.show_track_in_voice_status(app).await;
@@ -158,10 +168,13 @@ impl EventHandler for TrackEnded {
 }
 
 async fn prepare_audio(app: &App, track: &Track) -> anyhow::Result<PreparedAudio> {
+    let mut measured = true;
     let (decoder, from_growing_file) = match track {
         Track::Library(song) => {
             let url = app.subsonic.stream_url(&song.id).await?;
-            (Decoder::url(&url, app.normalizer.stream_filter()), false)
+            let loudness = app.library_loudness.get(&song.id);
+            measured = loudness.is_some();
+            (Decoder::url(&url, 0, app.normalizer.file_filter(loudness)), false)
         }
         Track::Fetched(song) => fetched_song_decoder(app, song).await?,
     };
@@ -170,7 +183,7 @@ async fn prepare_audio(app: &App, track: &Track) -> anyhow::Result<PreparedAudio
         // Reading a download can end early (a stall, or data the peer rewrote): wait for the finished file
         swap.hold_end();
     }
-    Ok(PreparedAudio { input: stream.into_input(), swap, from_growing_file })
+    Ok(PreparedAudio { input: stream.into_input(), swap, from_growing_file, measured })
 }
 
 /// The cached file of a fetched song, or its download in progress
@@ -197,12 +210,25 @@ async fn continue_from_finished_file(app: Arc<App>, song: Arc<FetchedSong>, swap
     if !from_growing_file && loudness.is_none() {
         return;
     }
-    match Decoder::file(&file, position, app.normalizer.file_filter(loudness)).spawn() {
-        Ok(stream) => {
-            if swap.swap(stream, position) {
-                tracing::debug!("{} continues from its finished file", song.query);
-            }
+    continue_with(&swap, &Decoder::file(&file, position, app.normalizer.file_filter(loudness)), position);
+}
+
+/// A library song that started normalised on the fly is measured, then continues fully normalised
+async fn continue_fully_normalised(app: Arc<App>, id: String, swap: SwapHandle) {
+    let Some(loudness) = library_loudness::measure(&app, &id).await else { return };
+    let Some(position) = swap.position() else { return };
+    match app.subsonic.stream_url(&id).await {
+        Ok(url) => {
+            continue_with(&swap, &Decoder::url(&url, position, app.normalizer.file_filter(Some(loudness))), position)
         }
-        Err(error) => tracing::error!("continuing {} from its file failed: {error}", song.query),
+        Err(error) => tracing::warn!("streaming library song {id} again failed: {error}"),
+    }
+}
+
+/// The song continues from `decoder`, which starts at byte `position` of the song
+fn continue_with(swap: &SwapHandle, decoder: &Decoder, position: u64) {
+    match decoder.spawn() {
+        Ok(stream) => drop(swap.swap(stream, position)),
+        Err(error) => tracing::error!("continuing the song from another stream failed: {error}"),
     }
 }

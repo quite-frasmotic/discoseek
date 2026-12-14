@@ -19,6 +19,11 @@ impl<T: Clone + Send + Sync + 'static> Inflight<T> {
         Self { tasks: Mutex::new(HashMap::new()) }
     }
 
+    pub fn is_running(&self, key: &str) -> bool {
+        let tasks = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        tasks.get(key).is_some_and(|task| task.peek().is_none())
+    }
+
     /// The task running for the key, or a new task from `start`; true when this call started it.
     /// The task runs to the end even when nobody waits for it any more.
     pub fn join_or_start<F>(&self, key: &str, start: impl FnOnce() -> F) -> (SharedTask<T>, bool)
