@@ -229,17 +229,28 @@ pub fn numbered_list(entries: &[String], heading: &str) -> String {
     output
 }
 
-/// The message about a track that was added to the queue
-pub struct TrackAdded {
+/// A message about a track: its details, cover, loudness normalisation and "Download" button
+pub struct TrackCard {
     pub title: String,
     pub track: Track,
     pub cover: PathBuf,
+    /// Where playback is, for the playing track
+    pub progress: Option<String>,
 }
 
-impl TrackAdded {
+impl TrackCard {
+    pub fn new(title: String, track: Track, cover: PathBuf) -> Self {
+        Self { title, track, cover, progress: None }
+    }
+
     pub fn reply(&self, normalizer: Normalizer) -> Reply {
         let info = self.track.info();
-        let lines = [info.summary(), self.track.quality(), loudness_line(&self.track, normalizer).unwrap_or_default()];
+        let lines = [
+            info.summary(),
+            self.progress.clone().unwrap_or_default(),
+            self.track.quality(),
+            loudness_line(&self.track, normalizer).unwrap_or_default(),
+        ];
         let description = lines.into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
         let download = CreateButton::new(self.track.download_id())
             .label("Download")
@@ -258,7 +269,7 @@ fn loudness_line(track: &Track, normalizer: Normalizer) -> Option<String> {
     }
     let line = match (song.is_settled(), song.loudness()) {
         (false, _) => "🔊 Normalising the loudness on the fly while it is measured...",
-        (true, Some(_)) => "🔊 Loudness measured: normalised precisely",
+        (true, Some(_)) => "🔊 Fully normalised",
         (true, None) => "🔊 The loudness could not be measured: normalised on the fly",
     };
     Some(line.into())

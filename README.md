@@ -29,10 +29,12 @@ A Discord music bot that seamlessly streams music from your personal music serve
 | `/pause` | Pause the current track |
 | `/resume` | Resume the paused track |
 | `/download` | Download the audio file of the current track |
+| `/nowplaying` | Show the current track, where playback is, and its details |
 | `/autoplay` | Toggle autoplay |
 | `/playlists` | List available playlists |
 | `/playlist` | Play a library playlist |
 | `/wrong` | The current Soulseek song is the wrong version: play another one, shared by someone else |
+| `/jammer` | Toggle a speech jammer on a user in the bot's voice channel: their voice is played back to them as they speak. Several users can be jammed at once (needs the Mute Members permission) |
 | `/settings` | Change the bot's settings for this server (needs the Manage Server permission): show the playing track as the voice channel's status |
 
 ---

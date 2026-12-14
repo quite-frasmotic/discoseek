@@ -22,6 +22,7 @@ pub fn definitions() -> Vec<CreateCommand<'static>> {
         command("resume", "Resume the paused track"),
         command("skip", "Skip the current track"),
         command("download", "Download the audio file of the current track"),
+        command("nowplaying", "Show the current track and its details"),
         command("queue", "View the current queue"),
         command("clear", "Clear the current queue"),
         command("shuffle", "Shuffles the current queue"),
@@ -39,6 +40,9 @@ pub fn definitions() -> Vec<CreateCommand<'static>> {
         command("wrong", "The current Soulseek song is the wrong version: play another one"),
         command("settings", "Change the bot's settings for this server")
             .default_member_permissions(Permissions::MANAGE_GUILD),
+        command("jammer", "Toggles a speech jammer on a user: their voice is played back to them as they speak")
+            .add_option(CreateCommandOption::new(CommandOptionType::User, "user", "The user to jam").required(true))
+            .default_member_permissions(Permissions::MUTE_MEMBERS),
     ]
 }
 

@@ -11,17 +11,12 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
-use songbird::input::{
-    AsyncAdapterStream, AsyncMediaSource, AudioStream, AudioStreamError, Input, LiveInput, RawAdapter,
-};
-use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
+use songbird::input::Input;
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::process::{Child, ChildStdout, Command};
 
-const SAMPLE_RATE: u32 = 48_000;
-const CHANNELS: u32 = 2;
-/// One interleaved f32 sample per channel
-const BYTES_PER_FRAME: u64 = 4 * CHANNELS as u64;
-const BYTES_PER_SECOND: u64 = BYTES_PER_FRAME * SAMPLE_RATE as u64;
+use super::live::{BYTES_PER_FRAME, BYTES_PER_SECOND, CHANNELS, SAMPLE_RATE, live_input};
+
 /// Decoded audio kept ahead of playback
 const BUFFER_BYTES: usize = BYTES_PER_SECOND as usize * 2;
 const CATCH_UP_CHUNK: usize = 16 * 1024;
@@ -166,9 +161,7 @@ impl SwappableStream {
 
     /// The songbird input of the stream
     pub fn into_input(self) -> Input {
-        let buffered = AsyncAdapterStream::new(Box::new(self), BUFFER_BYTES);
-        let raw = RawAdapter::new(buffered, SAMPLE_RATE, CHANNELS);
-        Input::Live(LiveInput::Raw(AudioStream { input: Box::new(raw) }), None)
+        live_input(self, BUFFER_BYTES)
     }
 
     fn take_pending(&mut self) {
@@ -266,31 +259,6 @@ impl AsyncRead for SwappableStream {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-impl AsyncSeek for SwappableStream {
-    fn start_seek(self: Pin<&mut Self>, _position: io::SeekFrom) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    fn poll_complete(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
-        Poll::Ready(Err(io::ErrorKind::Unsupported.into()))
-    }
-}
-
-#[async_trait::async_trait]
-impl AsyncMediaSource for SwappableStream {
-    fn is_seekable(&self) -> bool {
-        false
-    }
-
-    async fn byte_len(&self) -> Option<u64> {
-        None
-    }
-
-    async fn try_resume(&mut self, _offset: u64) -> Result<Box<dyn AsyncMediaSource>, AudioStreamError> {
-        Err(AudioStreamError::Unsupported)
-    }
 }
 
 #[cfg(test)]

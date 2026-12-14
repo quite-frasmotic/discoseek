@@ -7,6 +7,7 @@ mod commands;
 mod config;
 mod download;
 mod handler;
+mod jammer;
 mod logging;
 mod player;
 mod settings;

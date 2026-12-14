@@ -14,7 +14,7 @@ use crate::player::Player;
 use crate::sockseek::{FetchedSong, Fetcher, Link, LinkKind, SongStream};
 use crate::subsonic::SearchCounts;
 use crate::track::Track;
-use crate::ui::{self, AnswerEditor, Reply, TrackAdded};
+use crate::ui::{self, AnswerEditor, Reply, TrackCard};
 
 pub const SOCKSEEK_DISABLED_MESSAGE: &str = "Soulseek is not configured (SOCKSEEK_URL is not set).";
 
@@ -170,7 +170,7 @@ async fn start_collection(
 /// Tells that a track was queued (`action` says how), and starts it when nothing plays
 pub async fn track_added(invocation: &Invocation<'_>, player: &Arc<Player>, track: Track, action: &str) {
     let cover = cover_of(invocation.app, &track).await;
-    let added = TrackAdded { title: format!("{} {action}", invocation.user_name()), track, cover };
+    let added = TrackCard::new(format!("{} {action}", invocation.user_name()), track, cover);
     let normalizer = invocation.app.normalizer;
     invocation.responder.send(added.reply(normalizer)).await;
     if let Track::Fetched(song) = &added.track
@@ -185,13 +185,13 @@ pub async fn track_added(invocation: &Invocation<'_>, player: &Arc<Player>, trac
 }
 
 /// Updates the message once the song is downloaded and its loudness measured
-async fn update_when_measured(editor: AnswerEditor, song: Arc<FetchedSong>, added: TrackAdded, normalizer: Normalizer) {
+async fn update_when_measured(editor: AnswerEditor, song: Arc<FetchedSong>, added: TrackCard, normalizer: Normalizer) {
     song.settled().await;
-    let added = TrackAdded { cover: song.cover_file(), ..added };
+    let added = TrackCard { cover: song.cover_file(), ..added };
     editor.edit(&added.reply(normalizer)).await;
 }
 
-async fn cover_of(app: &App, track: &Track) -> PathBuf {
+pub async fn cover_of(app: &App, track: &Track) -> PathBuf {
     match track {
         Track::Library(song) => app.subsonic.cover_file(song.cover_id.as_deref()).await,
         Track::Fetched(song) => song.cover_file(),

@@ -1,4 +1,4 @@
-//! Client for the sockseek daemon's HTTP API (https://github.com/fiso64/sockseek, docs/api.md).
+//! Client for the sockseek daemon's HTTP API (https://github.com/fiso64/sockseek, written against 3.1.0).
 //!
 //! The daemon does the searching and downloading. The bot submits an "extract" job (a search string, or a
 //! Spotify/YouTube link), polls the workflow, and reads each finished file from a directory shared between the
@@ -118,7 +118,10 @@ impl Daemon {
                 InputKind::YouTube => "YouTube",
             },
             "autoStartExtractedResult": true,
-            "options": { "outputParentDir": job_dir, "downloadSettings": self.settings(job) },
+            "options": {
+                "outputParentDir": job_dir,
+                "downloadSettings": { "operations": self.settings(job) },
+            },
         });
         let response = self.request(Method::POST, "/api/jobs/extract", Some(body)).await?;
         response["workflowid"]
@@ -127,26 +130,25 @@ impl Daemon {
             .ok_or_else(|| SockseekError::new("the sockseek daemon did not return a workflow id"))
     }
 
-    /// The job's download settings, over the daemon's own
-    fn settings(&self, job: &Job) -> Value {
-        let mut extraction = json!({ "maxTracks": job.max_tracks });
-        let mut search = json!({});
+    /// The job's download settings, as changes to the daemon's own
+    fn settings(&self, job: &Job) -> Vec<Value> {
+        let mut changes = vec![
+            set("Output.WriteIndex", json!(false)),
+            set("Skip.SkipExisting", json!(false)),
+            set("Extraction.MaxTracks", json!(job.max_tracks)),
+            set("YtDlp.UseYtdlp", json!(true)),
+        ];
         if job.kind == InputKind::Search {
-            extraction["requestedMode"] = json!(if job.mode == SearchMode::Album { "Album" } else { "Song" });
+            let mode = if job.mode == SearchMode::Album { "Album" } else { "Song" };
+            changes.push(set("Extraction.RequestedMode", json!(mode)));
             if job.mode == SearchMode::Song {
-                search["fastSearch"] = json!(self.fast_search);
+                changes.push(set("Search.FastSearch", json!(self.fast_search)));
             }
         }
         if !job.banned_users.is_empty() {
-            search["necessaryCond"] = json!({ "bannedUsers": { "append": job.banned_users } });
+            changes.push(ban(&job.banned_users));
         }
-        json!({
-            "output": { "writeIndex": false },
-            "skip": { "skipExisting": false },
-            "extraction": extraction,
-            "search": search,
-            "ytDlp": { "useYtdlp": true },
-        })
+        changes
     }
 
     async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
@@ -244,7 +246,7 @@ impl Daemon {
         let payload = &detail["payload"];
         FetchStatus::Downloading {
             user: payload["resolvedusername"].as_str().map(str::to_owned),
-            percent: payload["file"]["progresspercent"].as_f64(),
+            percent: payload["progresspercent"].as_f64().or_else(|| payload["file"]["progresspercent"].as_f64()),
         }
     }
 }
@@ -398,6 +400,15 @@ fn enum_value(value: &Value) -> String {
     value.as_str().unwrap_or("").replace(['-', '_'], "").to_lowercase()
 }
 
+fn set(path: &str, value: Value) -> Value {
+    json!({ "path": path, "value": value, "operation": "Set" })
+}
+
+/// Files of these users are not downloaded
+fn ban(users: &[String]) -> Value {
+    json!({ "path": "Search.NecessaryCond.BannedUsers", "value": users, "operation": "AppendDistinct" })
+}
+
 /// A count the daemon gives as a number or a string
 fn count(value: &Value) -> u64 {
     value.as_u64().or_else(|| value.as_str()?.parse().ok()).unwrap_or(0)
@@ -471,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn sets_typed_download_settings() {
+    fn sets_download_settings_as_changes() {
         let daemon = Daemon {
             http: Client::new(),
             url: String::new(),
@@ -490,10 +501,8 @@ mod tests {
             banned_users: vec!["peer".into()],
         };
         let settings = daemon.settings(&job);
-        assert_eq!(settings["extraction"], json!({"maxTracks": 1, "requestedMode": "Song"}));
-        assert_eq!(
-            settings["search"],
-            json!({"fastSearch": true, "necessaryCond": {"bannedUsers": {"append": ["peer"]}}})
-        );
+        assert!(settings.contains(&set("Search.FastSearch", json!(true))));
+        assert_eq!(settings.last(), Some(&ban(&["peer".to_owned()])));
+        assert_eq!(ban(&["peer".to_owned()])["value"], json!(["peer"]));
     }
 }

@@ -3,6 +3,7 @@
 mod autocomplete;
 mod control;
 mod definitions;
+mod jammer;
 mod play;
 mod settings;
 mod status;
@@ -106,12 +107,14 @@ async fn dispatch(invocation: &Invocation<'_>) -> anyhow::Result<()> {
         "resume" => control::resume(invocation).await,
         "skip" => control::skip(invocation).await,
         "download" => control::download(invocation).await,
+        "nowplaying" => control::now_playing(invocation).await,
         "queue" => control::show_queue(invocation).await,
         "clear" => control::clear(invocation).await,
         "shuffle" => control::shuffle(invocation).await,
         "autoplay" => control::autoplay(invocation).await,
         "wrong" => wrong::wrong(invocation).await,
         "settings" => settings::show(invocation).await,
+        "jammer" => jammer::jammer(invocation).await,
         other => anyhow::bail!("unknown command /{other}"),
     }
 }

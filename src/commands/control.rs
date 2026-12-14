@@ -1,12 +1,12 @@
 //! Commands that control playback and show the queue.
 
-use songbird::tracks::PlayMode;
+use songbird::tracks::{PlayMode, TrackState};
 
 use super::Invocation;
 use crate::app::App;
 use crate::player::AutoplayMode;
-use crate::track::Track;
-use crate::ui::{self, Reply};
+use crate::track::{Track, duration};
+use crate::ui::{self, Reply, TrackCard};
 
 const NOTHING_PLAYING_MESSAGE: &str = "No track is playing.";
 
@@ -52,6 +52,32 @@ pub async fn skip(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     handle.stop()?;
     invocation.responder.send(Reply::new(format!("Skipped by {}", invocation.user_name()))).await;
     Ok(())
+}
+
+/// The playing track, where playback is, and its details
+pub async fn now_playing(invocation: &Invocation<'_>) -> anyhow::Result<()> {
+    let player = invocation.player();
+    let Some(track) = player.current() else {
+        return invocation.refuse(NOTHING_PLAYING_MESSAGE).await;
+    };
+    let progress = match player.track_handle() {
+        Some(handle) => Some(progress_line(&handle.get_info().await?, track.info().duration)),
+        None => Some("Starting...".into()),
+    };
+    let cover = super::play::cover_of(invocation.app, &track).await;
+    let card = TrackCard { progress, ..TrackCard::new("Now playing".into(), track, cover) };
+    invocation.responder.send(card.reply(invocation.app.normalizer)).await;
+    Ok(())
+}
+
+fn progress_line(state: &TrackState, total_seconds: u32) -> String {
+    let symbol = if state.playing == PlayMode::Pause { "⏸" } else { "▶" };
+    let elapsed = duration(state.position.as_secs() as u32);
+    if total_seconds == 0 {
+        format!("{symbol} {elapsed}")
+    } else {
+        format!("{symbol} {elapsed} / {}", duration(total_seconds))
+    }
 }
 
 pub async fn download(invocation: &Invocation<'_>) -> anyhow::Result<()> {

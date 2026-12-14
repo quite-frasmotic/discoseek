@@ -77,7 +77,7 @@ impl Player {
                 return false;
             }
         };
-        let handle = call.lock().await.play_only_input(audio.input);
+        let handle = call.lock().await.play_input(audio.input);
         self.watch_end(app, &handle);
         tracing::info!("started playing: {} by {}", track.info().title, track.info().artist);
         if let Track::Fetched(song) = &track {

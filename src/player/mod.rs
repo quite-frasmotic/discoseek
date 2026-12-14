@@ -139,9 +139,11 @@ impl Player {
         self.state().collection.as_ref().is_some_and(|collection| !collection.is_finished())
     }
 
-    /// Forgets the track that played in a voice connection that is gone
+    /// Forgets (and stops) the track that played in a voice connection that is gone
     pub fn forget_track(&self) {
-        self.state().playback = Playback::Idle;
+        if let Playback::Playing(_, handle) = std::mem::take(&mut self.state().playback) {
+            let _ = handle.stop();
+        }
     }
 
     /// Forgets the queue and the track when the bot left the voice channel

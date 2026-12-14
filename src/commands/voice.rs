@@ -44,13 +44,18 @@ impl Invocation<'_> {
             self.responder.error("I don't have permission to join or speak in your voice channel.").await;
             return false;
         }
-        if let Err(error) = self.app.songbird.join(self.guild, channel).await {
-            tracing::error!("joining the voice channel failed: {error}");
-            let _ = self.app.songbird.remove(self.guild).await;
-            self.responder.error(format!("Error connecting to voice channel: {error}")).await;
-            return false;
+        match self.app.songbird.join(self.guild, channel).await {
+            Ok(call) => {
+                self.app.jammers.listen(self.guild, &mut *call.lock().await);
+                true
+            }
+            Err(error) => {
+                tracing::error!("joining the voice channel failed: {error}");
+                let _ = self.app.songbird.remove(self.guild).await;
+                self.responder.error(format!("Error connecting to voice channel: {error}")).await;
+                false
+            }
         }
-        true
     }
 
     fn user_voice_channel(&self) -> Option<ChannelId> {
@@ -81,6 +86,9 @@ pub async fn leave_when_alone(app: Arc<App>, ctx: Context, guild: GuildId) {
     let player = app.players.get(guild);
     player.reset();
     player.show_track_in_voice_status(&app).await;
+    if let Some(call) = app.songbird.get(guild) {
+        app.jammers.stop(guild, &mut *call.lock().await);
+    }
     if let Err(error) = app.songbird.remove(guild).await {
         tracing::error!("leaving the voice channel failed: {error}");
     }

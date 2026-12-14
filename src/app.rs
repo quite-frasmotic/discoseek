@@ -8,6 +8,7 @@ use songbird::Songbird;
 
 use crate::audio::Normalizer;
 use crate::config::Config;
+use crate::jammer::Jammers;
 use crate::player::Players;
 use crate::sockseek::Fetcher;
 use crate::subsonic::Subsonic;
@@ -23,6 +24,7 @@ pub struct App {
     pub normalizer: Normalizer,
     pub songbird: Arc<Songbird>,
     pub players: Players,
+    pub jammers: Arc<Jammers>,
 }
 
 impl App {
@@ -42,6 +44,7 @@ impl App {
             normalizer,
             songbird: Songbird::serenity(),
             players,
+            jammers: Arc::default(),
         }))
     }
 
