@@ -77,9 +77,10 @@ impl Daemon {
         }
     }
 
-    /// Starts a job; its files arrive as they finish downloading. The job is cancelled, and its directory
-    /// deleted, when it ends or the receiver is dropped. `stream_to`, if given, receives the file being written
-    /// as soon as a song starts downloading from Soulseek.
+    /// Starts a job; its files arrive as they finish downloading. The job is cancelled when it ends or the
+    /// receiver is dropped; its directory is deleted once the receiver is dropped, so the files can be moved
+    /// away first. `stream_to`, if given, receives the file being written as soon as a song starts downloading
+    /// from Soulseek.
     pub async fn start(
         self: &std::sync::Arc<Self>,
         job: Job,
@@ -233,6 +234,7 @@ impl Poll {
             let _ = self.sender.send(Err(SockseekError::new(error))).await;
         }
         self.daemon.cancel(&self.workflow_id).await;
+        self.sender.closed().await;
         let _ = tokio::fs::remove_dir_all(&self.job_dir).await;
     }
 
