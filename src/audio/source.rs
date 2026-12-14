@@ -244,8 +244,8 @@ mod tests {
 
     const TEST_SECONDS: u64 = 3;
 
-    async fn test_file() -> Option<std::path::PathBuf> {
-        let path = std::env::temp_dir().join(format!("discoseek-swap-{}.flac", std::process::id()));
+    async fn test_file(name: &str) -> Option<std::path::PathBuf> {
+        let path = std::env::temp_dir().join(format!("discoseek-{name}-{}.flac", std::process::id()));
         let tone = format!("sine=frequency=440:duration={TEST_SECONDS}");
         let status = Command::new("ffmpeg")
             .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", &tone])
@@ -258,7 +258,7 @@ mod tests {
 
     #[tokio::test]
     async fn swaps_without_losing_or_repeating_audio() {
-        let Some(path) = test_file().await else { return };
+        let Some(path) = test_file("swap").await else { return };
         let (mut stream, swap) = SwappableStream::new(Decoder::file(&path, 0, "anull".into()).spawn().unwrap());
         let mut start = vec![0; BYTES_PER_SECOND as usize];
         stream.read_exact(&mut start).await.unwrap();
@@ -272,5 +272,15 @@ mod tests {
         assert!(total.abs_diff(TEST_SECONDS * BYTES_PER_SECOND) < BYTES_PER_FRAME * 64, "decoded {total} bytes");
         assert!(stream.slot.pending.lock().unwrap().is_none(), "the replacement was not taken");
         assert!(stream.next.is_none(), "the replacement was not used");
+    }
+
+    #[tokio::test]
+    async fn songbird_can_decode_the_stream() {
+        let Some(path) = test_file("decode").await else { return };
+        let (stream, _) = SwappableStream::new(Decoder::file(&path, 0, "anull".into()).spawn().unwrap());
+        let codecs = songbird::input::codecs::get_codec_registry();
+        let playable = stream.into_input().make_playable_async(codecs, songbird::input::codecs::get_probe()).await;
+        std::fs::remove_file(&path).unwrap();
+        assert!(playable.is_ok(), "songbird cannot play the stream: {:?}", playable.err());
     }
 }

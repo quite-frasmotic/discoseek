@@ -140,13 +140,14 @@ impl EventHandler for TrackEnded {
         let (Some(app), Some(player)) = (self.app.upgrade(), self.player.upgrade()) else { return None };
         let EventContext::Track(tracks) = context else { return None };
         for (state, handle) in *tracks {
+            if !player.finish(handle.uuid()) {
+                continue;
+            }
             if let songbird::tracks::PlayMode::Errored(error) = &state.playing {
                 tracing::error!("playing the audio failed: {error}");
             }
-            if player.finish(handle.uuid()) {
-                let (app, player) = (app.clone(), player.clone());
-                tokio::spawn(async move { player.play_next(&app).await });
-            }
+            let (app, player) = (app.clone(), player.clone());
+            tokio::spawn(async move { player.play_next(&app).await });
         }
         None
     }
