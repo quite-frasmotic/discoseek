@@ -12,7 +12,7 @@ use crate::app::App;
 use crate::audio::{Decoder, SwapHandle, SwappableStream};
 use crate::library_loudness;
 use crate::sockseek::FetchedSong;
-use crate::track::Track;
+use crate::track::{LibrarySong, Track};
 
 /// A song streamed from Soulseek ends when its download makes no progress for this long
 const STREAM_STALL: Duration = Duration::from_secs(20);
@@ -126,20 +126,38 @@ impl Player {
         if mode == AutoplayMode::None {
             return false;
         }
-        let candidates = match previous {
-            Some(Track::Library(song)) if mode == AutoplayMode::Similar => {
-                app.subsonic.similar_songs(&song.id, 1).await
-            }
-            _ => app.subsonic.random_songs(1).await,
+        let similar = match previous {
+            Some(Track::Library(song)) if mode == AutoplayMode::Similar => similar_song(app, &song.id).await,
+            _ => None,
         };
-        let song = candidates.inspect_err(|error| tracing::error!("finding a song for autoplay failed: {error}"));
-        let Some(song) = song.ok().and_then(|songs| songs.into_iter().next()) else {
+        let song = match similar {
+            Some(song) => Some(song),
+            None => random_song(app).await,
+        };
+        let Some(song) = song else {
             self.notify("Error", Some("Failed to obtain a song for autoplay.")).await;
             return false;
         };
         self.enqueue([Track::Library(song)]);
         true
     }
+}
+
+/// A song similar to the library song; `None` when the server knows none (it has no similarity data for it)
+async fn similar_song(app: &App, id: &str) -> Option<LibrarySong> {
+    let songs = app.subsonic.similar_songs(id, 1).await;
+    let songs = songs.inspect_err(|error| tracing::warn!("finding a similar song for autoplay failed: {error}"));
+    let song = songs.ok()?.into_iter().next();
+    if song.is_none() {
+        tracing::info!("the server knows no song similar to {id}; autoplay picks a random song");
+    }
+    song
+}
+
+async fn random_song(app: &App) -> Option<LibrarySong> {
+    let songs = app.subsonic.random_songs(1).await;
+    let songs = songs.inspect_err(|error| tracing::error!("finding a random song for autoplay failed: {error}"));
+    songs.ok()?.into_iter().next()
 }
 
 /// Starts the next track when one ends

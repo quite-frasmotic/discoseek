@@ -21,7 +21,6 @@ pub use definitions::definitions;
 
 use crate::app::App;
 use crate::player::{Notifier, Player};
-use crate::settings::Setting;
 use crate::subsonic::SubsonicError;
 use crate::ui::Responder;
 
@@ -115,19 +114,20 @@ async fn dispatch(invocation: &Invocation<'_>) -> anyhow::Result<()> {
         "wrong" => wrong::wrong(invocation).await,
         "settings" => settings::show(invocation).await,
         "jammer" => jammer::jammer(invocation).await,
+        "join" => voice::join(invocation).await,
         other => anyhow::bail!("unknown command /{other}"),
     }
 }
 
-/// A button: "Download" on a track, or one that switches a setting
+/// A button or menu: "Download" on a track, or one that changes a setting
 pub async fn run_component(app: &Arc<App>, ctx: &Context, component: &ComponentInteraction) {
     let responder = Responder::new(&ctx.http, component.id, &component.token);
     let id = component.data.custom_id.as_str();
     if let Some(download_id) = id.strip_prefix("dl:") {
         return download_button(app, ctx, component, &responder, download_id).await;
     }
-    if let Some(setting) = id.strip_prefix(settings::BUTTON_PREFIX).and_then(Setting::from_id) {
-        settings::toggle(app, &responder, component, setting).await;
+    if id.starts_with(settings::ID_PREFIX) {
+        settings::change(app, &responder, component).await;
     }
 }
 

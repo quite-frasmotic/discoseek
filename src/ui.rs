@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use serenity::all::{
     ButtonStyle, Colour, CreateActionRow, CreateAttachment, CreateButton, CreateComponent, CreateEmbed,
-    CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage,
+    CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage, CreateSelectMenu,
     EditInteractionResponse, Http, InteractionId,
 };
 
@@ -37,6 +37,8 @@ pub struct Reply {
     pub thumbnail: Option<PathBuf>,
     pub ephemeral: bool,
     pub buttons: Vec<CreateButton<'static>>,
+    /// Each in its own row, above the buttons
+    pub menus: Vec<CreateSelectMenu<'static>>,
 }
 
 impl Reply {
@@ -63,11 +65,15 @@ impl Reply {
         self
     }
 
+    pub fn menu(mut self, menu: CreateSelectMenu<'static>) -> Self {
+        self.menus.push(menu);
+        self
+    }
+
     fn components(&self) -> Vec<CreateComponent<'static>> {
-        if self.buttons.is_empty() {
-            return Vec::new();
-        }
-        vec![CreateComponent::ActionRow(CreateActionRow::buttons(self.buttons.clone()))]
+        let menus = self.menus.iter().map(|menu| CreateActionRow::SelectMenu(menu.clone()));
+        let buttons = (!self.buttons.is_empty()).then(|| CreateActionRow::buttons(self.buttons.clone()));
+        menus.chain(buttons).map(CreateComponent::ActionRow).collect()
     }
 
     async fn parts(&self) -> (CreateEmbed<'static>, Option<CreateAttachment<'static>>) {
@@ -106,10 +112,19 @@ impl<'a> Responder<'a> {
 
     /// Shows that the bot is thinking: fetching a song can take over a minute
     pub async fn defer(&self) {
+        self.defer_as(CreateInteractionResponseMessage::new()).await;
+    }
+
+    /// Shows only to the user that the bot is thinking; the reply that follows is only shown to them too
+    pub async fn defer_privately(&self) {
+        self.defer_as(CreateInteractionResponseMessage::new().ephemeral(true)).await;
+    }
+
+    async fn defer_as(&self, message: CreateInteractionResponseMessage<'_>) {
         if self.state.compare_exchange(UNANSWERED, DEFERRED, Ordering::Relaxed, Ordering::Relaxed).is_err() {
             return;
         }
-        let defer = CreateInteractionResponse::Defer(CreateInteractionResponseMessage::new());
+        let defer = CreateInteractionResponse::Defer(message);
         if let Err(error) = defer.execute(self.http, self.id, self.token).await {
             tracing::error!("deferring the answer failed: {error}");
         }

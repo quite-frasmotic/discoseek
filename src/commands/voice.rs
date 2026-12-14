@@ -1,4 +1,4 @@
-//! Joining the voice channel of the user, and leaving when nobody else is there.
+//! Joining voice channels, and leaving when nobody else is there.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,6 +8,7 @@ use serenity::all::{ChannelId, Context, GuildId, Permissions, UserId};
 use super::Invocation;
 use crate::app::App;
 use crate::player::Player;
+use crate::ui::Reply;
 
 const ALONE_DISCONNECT_DELAY: Duration = Duration::from_secs(10);
 
@@ -15,7 +16,7 @@ impl Invocation<'_> {
     /// Defers the answer (fetching a song can take over a minute) and joins the user's voice channel.
     /// Returns the guild's player, or `None` after telling the user why not.
     pub async fn join_for_playback(&self) -> Option<Arc<Player>> {
-        let Some(channel) = self.user_voice_channel() else {
+        let Some(channel) = self.voice_channel_of(self.command.user.id) else {
             self.responder.error("You are not connected to a voice channel.").await;
             return None;
         };
@@ -26,6 +27,7 @@ impl Invocation<'_> {
                 return None;
             }
             player.forget_track();
+            player.use_default_autoplay();
         }
         Some(player)
     }
@@ -37,6 +39,25 @@ impl Invocation<'_> {
             self.responder.error("Not currently connected to a voice channel.").await;
         }
         connected
+    }
+
+    /// Connects to `channel` unless the bot is there already. The bot only moves from another channel when
+    /// nothing plays there. False after telling the user why not.
+    pub async fn connect_to(&self, channel: ChannelId) -> bool {
+        let player = self.player_for_playback();
+        match self.app.voice_channel(self.guild).await {
+            Some(current) if current == channel => true,
+            Some(_) if player.current().is_some() => {
+                self.responder.error("I'm playing music in another voice channel.").await;
+                false
+            }
+            _ if self.join(channel).await => {
+                player.forget_track();
+                player.use_default_autoplay();
+                true
+            }
+            _ => false,
+        }
     }
 
     async fn join(&self, channel: ChannelId) -> bool {
@@ -58,9 +79,10 @@ impl Invocation<'_> {
         }
     }
 
-    fn user_voice_channel(&self) -> Option<ChannelId> {
+    /// The voice channel a member of the guild is in
+    pub fn voice_channel_of(&self, user: UserId) -> Option<ChannelId> {
         let guild = self.ctx.cache.guild(self.guild)?;
-        guild.voice_states.get(&self.command.user.id)?.channel_id
+        guild.voice_states.get(&user)?.channel_id
     }
 
     /// Whether the bot may connect and speak in the channel (true when the cache cannot tell)
@@ -72,6 +94,18 @@ impl Invocation<'_> {
         };
         guild.user_permissions_in(channel, member).contains(Permissions::CONNECT | Permissions::SPEAK)
     }
+}
+
+/// /join: joins the user's voice channel without playing anything
+pub async fn join(invocation: &Invocation<'_>) -> anyhow::Result<()> {
+    let Some(channel) = invocation.voice_channel_of(invocation.command.user.id) else {
+        return invocation.refuse("You are not connected to a voice channel.").await;
+    };
+    invocation.responder.defer().await;
+    if invocation.connect_to(channel).await {
+        invocation.responder.send(Reply::new("Joined the voice channel").description(format!("<#{channel}>"))).await;
+    }
+    Ok(())
 }
 
 /// Leaves the voice channel, and clears the queue, when the bot has been alone there for a while
@@ -86,9 +120,7 @@ pub async fn leave_when_alone(app: Arc<App>, ctx: Context, guild: GuildId) {
     let player = app.players.get(guild);
     player.reset();
     player.show_track_in_voice_status(&app).await;
-    if let Some(call) = app.songbird.get(guild) {
-        app.jammers.stop(guild, &mut *call.lock().await);
-    }
+    app.jammers.stop(guild);
     if let Err(error) = app.songbird.remove(guild).await {
         tracing::error!("leaving the voice channel failed: {error}");
     }

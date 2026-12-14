@@ -1,12 +1,21 @@
 //! The settings each server can change with /settings.
 
 use serde::{Deserialize, Serialize};
+use serenity::all::UserId;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+use crate::player::AutoplayMode;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuildSettings {
     /// The playing track is shown as the status of the voice channel
     #[serde(default)]
     pub voice_status: bool,
+    /// The autoplay mode the bot starts with when it joins a voice channel
+    #[serde(default)]
+    pub default_autoplay: AutoplayMode,
+    /// Users who cannot be jammed
+    #[serde(default)]
+    pub jammer_blacklist: Vec<UserId>,
 }
 
 /// A setting that is on or off
@@ -41,16 +50,16 @@ impl Setting {
         }
     }
 
-    pub fn is_on(self, settings: GuildSettings) -> bool {
+    pub fn is_on(self, settings: &GuildSettings) -> bool {
         match self {
             Self::VoiceStatus => settings.voice_status,
         }
     }
 
     /// The settings with this one switched
-    pub fn toggled(self, settings: GuildSettings) -> GuildSettings {
+    pub fn toggle(self, settings: &mut GuildSettings) {
         match self {
-            Self::VoiceStatus => GuildSettings { voice_status: !settings.voice_status },
+            Self::VoiceStatus => settings.voice_status = !settings.voice_status,
         }
     }
 }
@@ -62,7 +71,9 @@ mod tests {
     #[test]
     fn toggles_settings_by_id() {
         let setting = Setting::from_id(Setting::VoiceStatus.id()).unwrap();
-        assert!(setting.is_on(setting.toggled(GuildSettings::default())));
+        let mut settings = GuildSettings::default();
+        setting.toggle(&mut settings);
+        assert!(setting.is_on(&settings));
         assert_eq!(Setting::from_id("unknown"), None);
     }
 }

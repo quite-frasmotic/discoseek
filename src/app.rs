@@ -47,7 +47,7 @@ impl App {
             http,
             fetcher,
             normalizer,
-            songbird: Songbird::serenity(),
+            songbird: Songbird::serenity_from_config(crate::jammer::voice_config()),
             players,
             jammers: Arc::default(),
             library_loudness: LibraryLoudness::load(),

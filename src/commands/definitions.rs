@@ -18,6 +18,7 @@ pub fn definitions() -> Vec<CreateCommand<'static>> {
         command("playlist", "Plays a playlist from the library")
             .add_option(text_option("query", "The name of a library playlist")),
         command("playlists", "List all playlists"),
+        command("join", "Join your voice channel"),
         command("pause", "Pause the current track"),
         command("resume", "Resume the paused track"),
         command("skip", "Skip the current track"),

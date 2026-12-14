@@ -142,8 +142,8 @@ impl LoudnessConfig {
         Ok(Self {
             normalize: flag("NORMALIZE_AUDIO", true),
             integrated: number("LOUDNORM_I", -16.0)?,
-            true_peak: number("LOUDNORM_TP", -1.5)?,
-            range: number("LOUDNORM_LRA", 11.0)?,
+            true_peak: number("LOUDNORM_TP", -1.0)?,
+            range: number("LOUDNORM_LRA", 20.0)?,
         })
     }
 }

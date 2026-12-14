@@ -74,13 +74,7 @@ impl Jammers {
         let voice = guilds.entry(guild).or_default();
         if let Some(jam) = voice.jams.remove(&target) {
             jam.stop();
-            if voice.jams.is_empty() {
-                call.set_config(Config::default());
-            }
             return Toggled::Off;
-        }
-        if voice.jams.is_empty() {
-            call.set_config(receiving_config());
         }
         let feed = Arc::new(VoiceFeed::default());
         let track = call.play_input(live_input(FeedStream(feed.clone()), READ_AHEAD_BYTES));
@@ -88,15 +82,11 @@ impl Jammers {
         Toggled::On
     }
 
-    /// Stops all jamming in the guild; voice is no longer decoded
-    pub fn stop(&self, guild: GuildId, call: &mut Call) {
-        let mut guilds = self.guilds();
-        let Some(voice) = guilds.get_mut(&guild) else { return };
-        if voice.jams.is_empty() {
-            return;
+    /// Stops all jamming in the guild
+    pub fn stop(&self, guild: GuildId) {
+        if let Some(voice) = self.guilds().get_mut(&guild) {
+            voice.jams.drain().for_each(|(_, jam)| jam.stop());
         }
-        voice.jams.drain().for_each(|(_, jam)| jam.stop());
-        call.set_config(Config::default());
     }
 
     fn remember_speaker(&self, guild: GuildId, ssrc: u32, user: UserId) {
@@ -120,8 +110,9 @@ impl Jammers {
     }
 }
 
-/// Receiving decodes everyone's voice, which costs CPU: only while jamming
-fn receiving_config() -> Config {
+/// The voice configuration of all calls. Songbird fixes how received voice is handled when a call connects,
+/// so voice is always decoded: a call cannot start decoding when a jam starts.
+pub fn voice_config() -> Config {
     Config::default()
         .decode_mode(DecodeMode::Decode(DecodeConfig::default()))
         .playout_buffer_length(NonZeroU8::new(PLAYOUT_PACKETS).unwrap_or(NonZeroU8::MIN))

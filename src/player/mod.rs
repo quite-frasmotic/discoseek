@@ -124,7 +124,13 @@ impl Player {
     }
 
     pub fn settings(&self) -> GuildSettings {
-        self.state().settings
+        self.state().settings.clone()
+    }
+
+    /// Starts over with the server's default autoplay mode
+    pub fn use_default_autoplay(&self) {
+        let mut state = self.state();
+        state.autoplay = state.settings.default_autoplay;
     }
 
     pub fn set_settings(&self, settings: GuildSettings) {

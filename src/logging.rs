@@ -9,7 +9,8 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, fmt};
 
-const DEFAULT_FILTER: &str = "info,serenity=warn,songbird=warn";
+/// Songbird warns about every received control (RTCP) packet it cannot decrypt; the bot does not use them
+const DEFAULT_FILTER: &str = "info,serenity=warn,songbird=warn,songbird::driver::tasks::udp_rx=error";
 const LOG_FILES_KEPT: usize = 2;
 
 /// Keep the returned guard alive: the log file is written until it is dropped.

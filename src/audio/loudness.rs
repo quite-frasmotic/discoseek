@@ -2,7 +2,9 @@
 //!
 //! A song is measured once in the background: a fetched song after it is downloaded, a library song from a
 //! second stream while it plays. Until then it is normalised on the fly (single pass), then playback continues
-//! from the same position with the measurement (two-pass loudnorm, linear gain).
+//! from the same position with one fixed volume change, like ReplayGain and Sound Check: the measured song
+//! reaches the target loudness unless that would push its peaks over the true peak limit, and it is never
+//! compressed.
 
 use std::ffi::OsStr;
 use std::process::Stdio;
@@ -70,20 +72,19 @@ impl Normalizer {
         if self.config.normalize { format!("loudnorm={}", self.target()) } else { REPLAYGAIN_FILTER.into() }
     }
 
-    /// The ffmpeg audio filter for a file; two-pass when its measurement is known
+    /// The ffmpeg audio filter for a file; a fixed volume change when its measurement is known
     pub fn file_filter(&self, measured: Option<Loudness>) -> String {
         match measured.filter(|_| self.config.normalize) {
             None => self.stream_filter(),
-            Some(m) => format!(
-                "loudnorm={}:measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:offset={}:linear=true",
-                self.target(),
-                m.i,
-                m.tp,
-                m.lra,
-                m.thresh,
-                m.offset
-            ),
+            Some(measured) => format!("volume={:.2}dB", self.gain(measured)),
         }
+    }
+
+    /// The change that brings the song to the target loudness, lowered to keep its peaks under the limit
+    fn gain(&self, measured: Loudness) -> f64 {
+        let to_target = self.config.integrated - measured.i;
+        let to_peak_limit = self.config.true_peak - measured.tp;
+        to_target.min(to_peak_limit)
     }
 
     /// Measures a file or URL; an error when that failed or the song is silent
@@ -144,8 +145,14 @@ mod tests {
     #[test]
     fn builds_filters() {
         assert_eq!(normalizer().stream_filter(), "loudnorm=I=-16:TP=-1.5:LRA=11");
-        let measured = Loudness { i: -9.5, tp: 0.2, lra: 4.0, thresh: -19.6, offset: 0.1 };
-        assert!(normalizer().file_filter(Some(measured)).ends_with("offset=0.1:linear=true"));
+        let loud = Loudness { i: -9.5, tp: 0.2, lra: 4.0, thresh: -19.6, offset: 0.1 };
+        assert_eq!(normalizer().file_filter(Some(loud)), "volume=-6.50dB");
+    }
+
+    #[test]
+    fn quiet_songs_are_raised_only_up_to_the_peak_limit() {
+        let quiet = Loudness { i: -24.0, tp: -4.0, lra: 18.0, thresh: -34.0, offset: 0.0 };
+        assert_eq!(normalizer().file_filter(Some(quiet)), "volume=2.50dB");
     }
 
     #[test]

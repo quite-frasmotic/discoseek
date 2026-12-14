@@ -34,8 +34,9 @@ A Discord music bot that seamlessly streams music from your personal music serve
 | `/playlists` | List available playlists |
 | `/playlist` | Play a library playlist |
 | `/wrong` | The current Soulseek song is the wrong version: play another one, shared by someone else |
-| `/jammer` | Toggle a speech jammer on a user in the bot's voice channel: their voice is played back to them as they speak. Several users can be jammed at once (needs the Mute Members permission) |
-| `/settings` | Change the bot's settings for this server (needs the Manage Server permission): show the playing track as the voice channel's status |
+| `/jammer` | Toggle a speech jammer on a user: their voice is played back to them as they speak. The bot joins their voice channel when it is in none. Several users can be jammed at once (needs the Mute Members permission) |
+| `/join` | Join your voice channel without playing anything |
+| `/settings` | Change the bot's settings for this server (needs the Manage Server permission): show the playing track as the voice channel's status, the default autoplay mode, and users who cannot be jammed |
 
 ---
 
@@ -98,7 +99,7 @@ All settings are read from the environment or from `data.env` (see `data.env.exa
 | `DISCORD_TEST_GUILD` | Guild ID for testing. The commands are also registered in this guild, where they update immediately (but appear twice) | No |
 | `BOT_STATUS` | Custom status message for the bot | No |
 | `BOT_SEARCH_SUGGESTION_COUNT` | Number of items in the autocomplete menu (default 5) | No |
-| `RUST_LOG` | Log filter, e.g. `debug` (default `info,serenity=warn,songbird=warn`) | No |
+| `RUST_LOG` | Log filter, e.g. `debug` (default `info,serenity=warn,songbird=warn,songbird::driver::tasks::udp_rx=error`) | No |
 
 #### Soulseek / YouTube / Spotify (through the sockseek daemon)
 
@@ -126,8 +127,8 @@ All settings are read from the environment or from `data.env` (see `data.env.exa
 |----------|-------------|---------|
 | `NORMALIZE_AUDIO` | EBU R128 loudness normalisation: each song is measured once (library songs while they first play, saved in `data/library_loudness.json`) and normalised on the fly until then; `0` uses ReplayGain tags only | `1` |
 | `LOUDNORM_I` | Target loudness in LUFS | `-16` |
-| `LOUDNORM_TP` | True peak limit in dBTP | `-1.5` |
-| `LOUDNORM_LRA` | Loudness range | `11` |
+| `LOUDNORM_TP` | True peak limit in dBTP; measured songs are only raised as far as their peaks allow | `-1` |
+| `LOUDNORM_LRA` | Loudness range kept while a song is normalised on the fly | `20` |
 
 #### Downloads (`/download` and the "Download" button)
 
