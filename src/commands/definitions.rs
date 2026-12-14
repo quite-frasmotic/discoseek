@@ -1,0 +1,49 @@
+//! What Discord shows of the slash commands.
+
+use serenity::all::{CommandOptionType, CreateCommand, CreateCommandOption};
+
+const PLAY_QUERY: &str =
+    "A search query, or a Spotify/YouTube link; add \"album\" or \"full album\" to queue a whole album";
+
+pub fn definitions() -> Vec<CreateCommand<'static>> {
+    vec![
+        command("play", "Plays a track, a whole album (say \"album\" in the query) or a Spotify/YouTube link")
+            .add_option(text_option("query", PLAY_QUERY)),
+        command("next", "Searches for a track and places it next in the queue").add_option(text_option(
+            "query",
+            "A search query, or a Spotify/YouTube link (a playlist link gives its first song)",
+        )),
+        command("disco", "Plays the artist's entire discography")
+            .add_option(text_option("artist", "The artist to play")),
+        command("playlist", "Plays a playlist from the library")
+            .add_option(text_option("query", "The name of a library playlist")),
+        command("playlists", "List all playlists"),
+        command("pause", "Pause the current track"),
+        command("resume", "Resume the paused track"),
+        command("skip", "Skip the current track"),
+        command("download", "Download the audio file of the current track"),
+        command("queue", "View the current queue"),
+        command("clear", "Clear the current queue"),
+        command("shuffle", "Shuffles the current queue"),
+        command("autoplay", "Toggles autoplay").add_option(
+            CreateCommandOption::new(
+                CommandOptionType::String,
+                "mode",
+                "Determines the method to use when autoplaying",
+            )
+            .required(true)
+            .add_string_choice("None", "none")
+            .add_string_choice("Random", "random")
+            .add_string_choice("Similar", "similar"),
+        ),
+    ]
+}
+
+fn command(name: &'static str, description: &'static str) -> CreateCommand<'static> {
+    CreateCommand::new(name).description(description)
+}
+
+/// A required text with suggestions
+fn text_option(name: &'static str, description: &'static str) -> CreateCommandOption<'static> {
+    CreateCommandOption::new(CommandOptionType::String, name, description).required(true).set_autocomplete(true)
+}

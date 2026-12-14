@@ -1,6 +1,0 @@
-discord.py>=2.7.0
-davey==0.1.5
-pynacl
-aiohttp
-python-dotenv
-spotapi>=2.1.3

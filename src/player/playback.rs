@@ -1,0 +1,199 @@
+//! Playback: the next track starts when the current one ends, and autoplay adds one when the queue runs out.
+
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use songbird::events::{Event, EventContext, EventHandler, TrackEvent};
+use songbird::input::Input;
+use songbird::tracks::TrackHandle;
+
+use super::{AutoplayMode, Playback, Player};
+use crate::app::App;
+use crate::audio::{Decoder, SwapHandle, SwappableStream};
+use crate::sockseek::FetchedSong;
+use crate::track::Track;
+
+/// A song streamed from Soulseek ends when its download makes no progress for this long
+const STREAM_STALL: Duration = Duration::from_secs(20);
+
+enum Next {
+    /// A track plays, or is being prepared
+    Busy,
+    Track(Track),
+    QueueEmpty(Option<Track>),
+}
+
+/// The audio of a track, and the handle to continue it from its finished file
+struct PreparedAudio {
+    input: Input,
+    swap: SwapHandle,
+    from_growing_file: bool,
+}
+
+impl Player {
+    /// Starts the next track of the queue, unless a track is playing (or paused)
+    pub async fn play_next(self: &Arc<Self>, app: &Arc<App>) {
+        loop {
+            match self.take_next() {
+                Next::Busy => return,
+                Next::Track(track) if self.start(app, track.clone()).await => return,
+                Next::Track(_) => {}
+                Next::QueueEmpty(_) if self.is_adding_collection() => return,
+                Next::QueueEmpty(previous) if self.queue_autoplay_track(app, previous.as_ref()).await => {}
+                Next::QueueEmpty(_) => return self.notify("Playback ended", None).await,
+            }
+        }
+    }
+
+    fn take_next(&self) -> Next {
+        let mut state = self.state();
+        if !matches!(state.playback, Playback::Idle) {
+            return Next::Busy;
+        }
+        match state.queue.pop_front() {
+            Some(track) => {
+                state.playback = Playback::Starting(track.clone());
+                Next::Track(track)
+            }
+            None => Next::QueueEmpty(state.previous.take()),
+        }
+    }
+
+    /// False when the track could not be played (it is skipped)
+    async fn start(self: &Arc<Self>, app: &Arc<App>, track: Track) -> bool {
+        let Some(call) = app.songbird.get(self.guild) else {
+            self.state().playback = Playback::Idle;
+            return true;
+        };
+        let audio = match prepare_audio(app, &track).await {
+            Ok(audio) => audio,
+            Err(error) => {
+                tracing::error!("preparing the audio of {} failed: {error:#}", track.info().title);
+                self.state().playback = Playback::Idle;
+                self.notify("Error", Some(&format!("Could not play **{}**: {error}", track.info().title))).await;
+                return false;
+            }
+        };
+        let handle = call.lock().await.play_only_input(audio.input);
+        self.watch_end(app, &handle);
+        tracing::info!("started playing: {} by {}", track.info().title, track.info().artist);
+        if let Track::Fetched(song) = &track {
+            tokio::spawn(continue_from_finished_file(app.clone(), song.clone(), audio.swap, audio.from_growing_file));
+        }
+        self.state().playback = Playback::Playing(track, handle);
+        true
+    }
+
+    fn watch_end(self: &Arc<Self>, app: &Arc<App>, handle: &TrackHandle) {
+        for event in [TrackEvent::End, TrackEvent::Error] {
+            let ended = TrackEnded { app: Arc::downgrade(app), player: Arc::downgrade(self) };
+            if let Err(error) = handle.add_event(Event::Track(event), ended) {
+                tracing::error!("watching the end of the track failed: {error}");
+            }
+        }
+    }
+
+    /// Marks the track as over; false when it was not the track that plays (it ended before)
+    fn finish(&self, handle_id: uuid::Uuid) -> bool {
+        let mut state = self.state();
+        let Playback::Playing(_, handle) = &state.playback else { return false };
+        if handle.uuid() != handle_id {
+            return false;
+        }
+        if let Playback::Playing(track, _) = std::mem::take(&mut state.playback) {
+            state.previous = Some(track);
+        }
+        true
+    }
+
+    /// Adds a track chosen by autoplay to the queue; false when autoplay is off or found nothing
+    async fn queue_autoplay_track(&self, app: &App, previous: Option<&Track>) -> bool {
+        let mode = self.autoplay();
+        if mode == AutoplayMode::None {
+            return false;
+        }
+        let candidates = match previous {
+            Some(Track::Library(song)) if mode == AutoplayMode::Similar => {
+                app.subsonic.similar_songs(&song.id, 1).await
+            }
+            _ => app.subsonic.random_songs(1).await,
+        };
+        let song = candidates.inspect_err(|error| tracing::error!("finding a song for autoplay failed: {error}"));
+        let Some(song) = song.ok().and_then(|songs| songs.into_iter().next()) else {
+            self.notify("Error", Some("Failed to obtain a song for autoplay.")).await;
+            return false;
+        };
+        self.enqueue([Track::Library(song)]);
+        true
+    }
+}
+
+/// Starts the next track when one ends
+struct TrackEnded {
+    app: Weak<App>,
+    player: Weak<Player>,
+}
+
+#[async_trait::async_trait]
+impl EventHandler for TrackEnded {
+    async fn act(&self, context: &EventContext<'_>) -> Option<Event> {
+        let (Some(app), Some(player)) = (self.app.upgrade(), self.player.upgrade()) else { return None };
+        let EventContext::Track(tracks) = context else { return None };
+        for (state, handle) in *tracks {
+            if let songbird::tracks::PlayMode::Errored(error) = &state.playing {
+                tracing::error!("playing the audio failed: {error}");
+            }
+            if player.finish(handle.uuid()) {
+                let (app, player) = (app.clone(), player.clone());
+                tokio::spawn(async move { player.play_next(&app).await });
+            }
+        }
+        None
+    }
+}
+
+async fn prepare_audio(app: &App, track: &Track) -> anyhow::Result<PreparedAudio> {
+    let (decoder, from_growing_file) = match track {
+        Track::Library(song) => {
+            let url = app.subsonic.stream_url(&song.id).await?;
+            (Decoder::url(&url, app.normalizer.stream_filter()), false)
+        }
+        Track::Fetched(song) => fetched_song_decoder(app, song).await?,
+    };
+    let (stream, swap) = SwappableStream::new(decoder.spawn()?);
+    Ok(PreparedAudio { input: stream.into_input(), swap, from_growing_file })
+}
+
+/// The cached file of a fetched song, or its download in progress
+async fn fetched_song_decoder(app: &App, song: &FetchedSong) -> anyhow::Result<(Decoder, bool)> {
+    if let Some(growing) = song.growing_file() {
+        return Ok((Decoder::growing_file(&growing, STREAM_STALL, app.normalizer.stream_filter()), true));
+    }
+    if song.file().is_none() {
+        song.settled().await;
+    }
+    let file = song.file().filter(|file| file.exists());
+    let file = file.ok_or_else(|| anyhow::anyhow!("the song is no longer in the cache"))?;
+    Ok((Decoder::file(&file, 0, app.normalizer.file_filter(song.loudness())), false))
+}
+
+/// A song that started before it was downloaded or measured continues from its file, with its measured
+/// loudness, once both are ready
+async fn continue_from_finished_file(app: Arc<App>, song: Arc<FetchedSong>, swap: SwapHandle, from_growing_file: bool) {
+    if song.is_settled() || !song.settled().await {
+        return;
+    }
+    let loudness = song.loudness();
+    let (Some(file), Some(position)) = (song.file(), swap.position()) else { return };
+    if !from_growing_file && loudness.is_none() {
+        return;
+    }
+    match Decoder::file(&file, position, app.normalizer.file_filter(loudness)).spawn() {
+        Ok(stream) => {
+            if swap.swap(stream, position) {
+                tracing::debug!("{} continues from its finished file", song.query);
+            }
+        }
+        Err(error) => tracing::error!("continuing {} from its file failed: {error}", song.query),
+    }
+}

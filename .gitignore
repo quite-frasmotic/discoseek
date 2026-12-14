@@ -1,11 +1,8 @@
-__pycache__/
-*.py[cod]
-.venv/
-venv/
+/target
 .vscode/
 
 .env
 data.env
 cache/
-*.pickle
+guild_state.json
 *.log

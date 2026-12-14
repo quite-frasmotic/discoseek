@@ -1,0 +1,29 @@
+//! Songs that are not in the library, fetched through the sockseek daemon: Soulseek first, then YouTube
+//! (the daemon's yt-dlp fallback). Spotify links are read here and searched as "Artist - Title".
+
+mod cache;
+mod collection;
+mod daemon;
+mod fetch;
+mod inflight;
+mod links;
+mod media;
+mod song;
+mod spotify;
+
+pub use fetch::{Fetcher, SongStream};
+pub use links::{Link, LinkKind};
+pub use song::{FetchedSong, Origin};
+
+/// The daemon could not be reached or could not process the input.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{0}")]
+pub struct SockseekError(String);
+
+impl SockseekError {
+    fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, SockseekError>;

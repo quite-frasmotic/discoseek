@@ -1,0 +1,62 @@
+//! Discord events: registering the commands, running them, and leaving empty voice channels.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serenity::all::{Command, Context, EventHandler, FullEvent, Interaction, VoiceState};
+
+use crate::app::App;
+use crate::commands;
+
+#[derive(Default)]
+pub struct Handler {
+    commands_registered: AtomicBool,
+}
+
+#[serenity::async_trait]
+impl EventHandler for Handler {
+    async fn dispatch(&self, ctx: &Context, event: &FullEvent) {
+        let app = ctx.data::<App>();
+        match event {
+            FullEvent::Ready { data_about_bot, .. } => {
+                tracing::info!("logged in as {} in {} guilds", data_about_bot.user.name, data_about_bot.guilds.len());
+                self.register_commands(&app, ctx).await;
+            }
+            FullEvent::InteractionCreate { interaction, .. } => handle_interaction(&app, ctx, interaction).await,
+            FullEvent::VoiceStateUpdate { new, .. } => watch_voice_channel(app, ctx, new),
+            _ => {}
+        }
+    }
+}
+
+impl Handler {
+    /// Registers the commands once per start: globally, and in the test guild where they update immediately
+    async fn register_commands(&self, app: &App, ctx: &Context) {
+        if self.commands_registered.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let definitions = commands::definitions();
+        if let Err(error) = Command::set_global_commands(&ctx.http, &definitions).await {
+            tracing::error!("registering the commands failed: {error}");
+        }
+        let Some(test_guild) = app.config.discord.test_guild else { return };
+        if let Err(error) = test_guild.set_commands(&ctx.http, &definitions).await {
+            tracing::error!("registering the commands in the test guild failed: {error}");
+        }
+    }
+}
+
+async fn handle_interaction(app: &Arc<App>, ctx: &Context, interaction: &Interaction) {
+    match interaction {
+        Interaction::Command(command) => commands::run(app, ctx, command).await,
+        Interaction::Autocomplete(command) => commands::autocomplete(app, ctx, command).await,
+        Interaction::Component(component) => commands::run_component(app, ctx, component).await,
+        _ => {}
+    }
+}
+
+/// The bot leaves a voice channel where it stays alone
+fn watch_voice_channel(app: Arc<App>, ctx: &Context, state: &VoiceState) {
+    let Some(guild) = state.guild_id else { return };
+    tokio::spawn(commands::leave_when_alone(app, ctx.clone(), guild));
+}

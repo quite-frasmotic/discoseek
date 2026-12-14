@@ -1,10 +1,8 @@
 .git
 .github
-__pycache__
-.venv
-venv
+target
 cache
-*.pickle
+*.json
 *.log
 .env
 data.env

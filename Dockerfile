@@ -1,16 +1,24 @@
-FROM python:3.11-alpine
+FROM rust:1-slim-trixie AS build
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends cmake g++ make perl pkg-config \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+COPY Cargo.toml Cargo.lock ./
+COPY src src
+RUN cargo build --release --locked
 
-COPY requirements.txt requirements.txt
+FROM debian:trixie-slim
 
-RUN apk add --no-cache alpine-sdk ffmpeg libffi-dev \
-    && pip3 install -r requirements.txt \
-    && apk del alpine-sdk
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY . .
+WORKDIR /app
+COPY --from=build /app/target/release/discodrome /usr/local/bin/discodrome
+COPY resources resources
 
-# Set stop signal to SIGTERM to ensure clean shutdown
 STOPSIGNAL SIGTERM
 
-CMD ["python3", "/app/discodrome.py"]
+CMD ["discodrome"]

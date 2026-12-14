@@ -32,7 +32,6 @@ A Discord music bot that seamlessly streams music from your personal music serve
 | `/autoplay` | Toggle autoplay |
 | `/playlists` | List available playlists |
 | `/playlist` | Play a library playlist |
-| `@<bot-name> sync` | Sync application commands (owner only) |
 
 ---
 
@@ -41,8 +40,9 @@ A Discord music bot that seamlessly streams music from your personal music serve
 - Docker running on an x64 or ARM device
 
 **For non-Docker deployment or development:**
-- Python 3.10 or later
-- FFmpeg available in PATH
+- Rust 1.95 or later (`cargo build --release`, the binary is `target/release/discodrome`)
+- CMake and a C/C++ compiler (for the Opus and TLS libraries)
+- FFmpeg (`ffmpeg` and `ffprobe`) available in PATH
 
 ---
 
@@ -54,10 +54,7 @@ A Discord music bot that seamlessly streams music from your personal music serve
 2. Click **New Application** and give it a name
 3. Navigate to the **Bot** tab and click **Add Bot**
 4. Under the TOKEN section, click **Reset Token** and copy your new token
-5. Enable the following Privileged Gateway Intents:
-   - `MESSAGE CONTENT INTENT`
-   - `SERVER MEMBERS INTENT`
-   - `PRESENCE INTENT`
+5. No privileged gateway intents are needed; the slash commands are registered automatically on start
 6. Navigate to **OAuth2 → URL Generator**
 7. Select the following scopes: `bot`, `applications.commands`
 8. Select bot permissions: `Send Messages`, `Connect`, `Speak`, `Use Voice Activity`, `Read Message History`
@@ -67,7 +64,6 @@ A Discord music bot that seamlessly streams music from your personal music serve
 
 - **Discord Bot Token** — from Step 1
 - **Discord Server ID** — right-click your server icon and select **Copy ID** (requires Developer Mode enabled in Discord settings)
-- **Your Discord User ID** — right-click your username and select **Copy ID**
 - **Subsonic Server Details** — URL, username, password and auth mode for your music server
   - Use token auth mode unless you have a good reason not to
 
@@ -96,10 +92,10 @@ All settings are read from the environment or from `data.env` (see `data.env.exa
 | `SUBSONIC_PASSWORD` | Password for your Subsonic server | Yes |
 | `SUBSONIC_AUTH_MODE` | `token` (default, recommended) or `plaintext` | No |
 | `DISCORD_BOT_TOKEN` | Your Discord bot token | Yes |
-| `DISCORD_OWNER_ID` | Your Discord user ID (for owner commands) | Yes |
-| `DISCORD_TEST_GUILD` | Guild ID for testing. `sync` also syncs the commands to this guild, where they update immediately (but appear twice) | No |
+| `DISCORD_TEST_GUILD` | Guild ID for testing. The commands are also registered in this guild, where they update immediately (but appear twice) | No |
 | `BOT_STATUS` | Custom status message for the bot | No |
 | `BOT_SEARCH_SUGGESTION_COUNT` | Number of items in the autocomplete menu (default 5) | No |
+| `RUST_LOG` | Log filter, e.g. `debug` (default `info,serenity=warn,songbird=warn`) | No |
 
 #### Soulseek / YouTube / Spotify (through the sockseek daemon)
 
@@ -118,7 +114,7 @@ All settings are read from the environment or from `data.env` (see `data.env.exa
 | `PLAYLIST_IDLE_TIMEOUT_S` | A playlist is abandoned when no song finishes for this long | `300` |
 | `ARTWORK_TIMEOUT_S` | Time limit for the online artwork lookup of a song | `3` |
 | `DEEZER_API` | Artwork lookup API | `https://api.deezer.com` |
-| `SPOTAPI` | `1`: Spotify links are read with SpotAPI (no Spotify credentials needed); `0`: they are given to sockseek as they are | `1` |
+| `SPOTAPI` | `1`: Spotify links are read from Spotify's public embed pages (no Spotify credentials needed; at most 100 tracks of a playlist); `0`: they are given to sockseek as they are | `1` |
 | `SPOTAPI_CONCURRENCY` | Tracks of a Spotify playlist that are searched at the same time | `3` |
 
 #### Audio
