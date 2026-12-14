@@ -186,14 +186,9 @@ pub async fn track_added(invocation: &Invocation<'_>, player: &Arc<Player>, trac
     let card =
         TrackCard { title: format!("{} {action}", invocation.user_name()), ..track_card(app, guild, track).await };
     invocation.responder.send(card.reply()).await;
-    if card.normalisation == Some(Normalisation::Measuring) {
+    if card.normalisation == Some(Normalisation::Measuring) || is_downloading(&card.track) {
         let editor = AnswerEditor::new(invocation.ctx.http.clone(), invocation.command.token.to_string());
-        let app = app.clone();
-        tokio::spawn(async move {
-            wait_until_measured(&app, &card.track, source).await;
-            let card = TrackCard { title: card.title, ..track_card(&app, guild, card.track).await };
-            editor.edit(&card.reply()).await;
-        });
+        tokio::spawn(update_as_known(editor, CardUpdate { app: app.clone(), guild, card, source }));
     }
     app.evict_cache();
     player.play_next(app).await;
@@ -208,6 +203,36 @@ pub async fn track_card(app: &App, guild: GuildId, track: Track) -> TrackCard {
         normalisation: app.normalisation_of(&track),
         track,
     }
+}
+
+/// A track card to bring up to date, and where its song comes from
+struct CardUpdate {
+    app: Arc<App>,
+    guild: GuildId,
+    card: TrackCard,
+    source: Option<LibrarySource>,
+}
+
+/// Updates the card once the download is done (its tags, cover and format are known), then once the song is
+/// measured
+async fn update_as_known(editor: AnswerEditor, update: CardUpdate) {
+    let CardUpdate { app, guild, card, source } = update;
+    if let Track::Fetched(song) = &card.track
+        && song.is_downloading()
+    {
+        song.downloaded().await;
+        editor.edit(&refreshed(&app, guild, &card).await.reply()).await;
+    }
+    wait_until_measured(&app, &card.track, source).await;
+    editor.edit(&refreshed(&app, guild, &card).await.reply()).await;
+}
+
+async fn refreshed(app: &App, guild: GuildId, card: &TrackCard) -> TrackCard {
+    TrackCard { title: card.title.clone(), ..track_card(app, guild, card.track.clone()).await }
+}
+
+fn is_downloading(track: &Track) -> bool {
+    matches!(track, Track::Fetched(song) if song.is_downloading())
 }
 
 /// Waits until the song is measured (and downloaded)

@@ -39,7 +39,18 @@ pub struct FetchedSong {
     pub origin: Origin,
     pub cached: bool,
     state: Mutex<SongState>,
-    settled: watch::Sender<Option<bool>>,
+    progress: watch::Sender<Progress>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    /// Streamed from the file being downloaded: its tags, cover and format are not known yet
+    Downloading,
+    Downloaded,
+    /// In the cache and measured; `downloaded` is false when its download failed
+    Settled {
+        downloaded: bool,
+    },
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -65,8 +76,13 @@ struct SavedSong {
 impl FetchedSong {
     /// A song that is settled when `settled` is true, or once [`Self::settle`] is called.
     pub fn new(key: String, query: String, origin: Origin, cached: bool, state: SongState, settled: bool) -> Self {
-        let (settled, _) = watch::channel(settled.then_some(true));
-        Self { key, query, origin, cached, state: Mutex::new(state), settled }
+        let progress = match (settled, state.file.is_some()) {
+            (true, _) => Progress::Settled { downloaded: true },
+            (false, true) => Progress::Downloaded,
+            (false, false) => Progress::Downloading,
+        };
+        let (progress, _) = watch::channel(progress);
+        Self { key, query, origin, cached, state: Mutex::new(state), progress }
     }
 
     pub fn info(&self) -> TrackInfo {
@@ -101,10 +117,19 @@ impl FetchedSong {
 
     /// The download of a streamed song finished
     pub fn complete(&self, file: PathBuf, info: TrackInfo, cover: Option<PathBuf>) {
-        let mut state = self.state();
-        state.file = Some(file);
-        state.info = info;
-        state.cover = cover;
+        {
+            let mut state = self.state();
+            state.file = Some(file);
+            state.info = info;
+            state.cover = cover;
+        }
+        self.progress.send_if_modified(|progress| {
+            let downloading = *progress == Progress::Downloading;
+            if downloading {
+                *progress = Progress::Downloaded;
+            }
+            downloading
+        });
     }
 
     pub fn set_file(&self, file: PathBuf) {
@@ -116,17 +141,29 @@ impl FetchedSong {
     }
 
     pub fn settle(&self, downloaded: bool) {
-        self.settled.send_replace(Some(downloaded));
+        self.progress.send_replace(Progress::Settled { downloaded });
     }
 
     /// Waits until the song is in the cache and measured; false when its download failed
     pub async fn settled(&self) -> bool {
-        let mut receiver = self.settled.subscribe();
-        receiver.wait_for(Option::is_some).await.is_ok_and(|value| value.unwrap_or(false))
+        let mut receiver = self.progress.subscribe();
+        let settled = receiver.wait_for(|progress| matches!(progress, Progress::Settled { .. })).await;
+        settled.is_ok_and(|progress| *progress == Progress::Settled { downloaded: true })
     }
 
     pub fn is_settled(&self) -> bool {
-        self.settled.borrow().is_some()
+        matches!(*self.progress.borrow(), Progress::Settled { .. })
+    }
+
+    /// True while the song plays from its download, before its tags, cover and format are known
+    pub fn is_downloading(&self) -> bool {
+        *self.progress.borrow() == Progress::Downloading
+    }
+
+    /// Waits until the download is done (or failed)
+    pub async fn downloaded(&self) {
+        let mut receiver = self.progress.subscribe();
+        let _ = receiver.wait_for(|progress| *progress != Progress::Downloading).await;
     }
 
     fn state(&self) -> MutexGuard<'_, SongState> {
@@ -149,5 +186,21 @@ impl Serialize for FetchedSong {
             state: self.state().clone(),
         };
         saved.serialize(serializer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tells_when_a_streamed_song_is_downloaded_then_settled() {
+        let song = FetchedSong::new("k".into(), "q".into(), Origin::Soulseek, false, SongState::default(), false);
+        assert!(song.is_downloading());
+        song.complete(PathBuf::from("song.flac"), TrackInfo::default(), None);
+        song.downloaded().await;
+        assert!(!song.is_downloading() && !song.is_settled());
+        song.settle(true);
+        assert!(song.settled().await);
     }
 }
