@@ -10,10 +10,12 @@ mod links;
 mod media;
 mod song;
 mod spotify;
+mod status;
 
 pub use fetch::{Fetcher, SongStream};
 pub use links::{Link, LinkKind};
 pub use song::{FetchedSong, Origin};
+pub use status::FetchStatus;
 
 /// The daemon could not be reached or could not process the input.
 #[derive(Debug, Clone, thiserror::Error)]

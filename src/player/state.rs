@@ -1,4 +1,4 @@
-//! The queues and autoplay modes are saved to disk on shutdown and loaded on start.
+//! The queues, autoplay modes and settings are saved to disk on shutdown and loaded on start.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -7,21 +7,21 @@ use serde::{Deserialize, Serialize};
 use serenity::all::GuildId;
 
 use super::{AutoplayMode, Players};
+use crate::settings::GuildSettings;
 use crate::track::Track;
 
 #[derive(Serialize, Deserialize)]
 struct SavedPlayer {
     queue: Vec<Track>,
     autoplay: AutoplayMode,
+    #[serde(default)]
+    settings: GuildSettings,
 }
 
 impl Players {
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        let saved: HashMap<GuildId, SavedPlayer> = self
-            .all()
-            .iter()
-            .map(|player| (player.guild, SavedPlayer { queue: player.queue(), autoplay: player.autoplay() }))
-            .collect();
+        let saved: HashMap<GuildId, SavedPlayer> =
+            self.all().iter().map(|player| (player.guild, saved(player))).collect();
         std::fs::write(path, serde_json::to_vec(&saved)?)?;
         Ok(())
     }
@@ -37,7 +37,12 @@ impl Players {
             let player = players.get(guild);
             player.enqueue(saved.queue);
             player.set_autoplay(saved.autoplay);
+            player.set_settings(saved.settings);
         }
         Ok(players)
     }
+}
+
+fn saved(player: &super::Player) -> SavedPlayer {
+    SavedPlayer { queue: player.queue(), autoplay: player.autoplay(), settings: player.settings() }
 }

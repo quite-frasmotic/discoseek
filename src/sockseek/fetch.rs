@@ -9,10 +9,11 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 use super::cache::{CacheMeta, SongCache};
-use super::daemon::{Daemon, Download, InputKind, Job, SearchMode};
+use super::daemon::{Daemon, Download, InputKind, Job, SearchMode, Watchers};
 use super::inflight::{Inflight, SharedTask};
 use super::media::{ArtworkFinder, Probe, cover_of};
 use super::song::SongState;
+use super::status::{FetchStatus, StatusSender};
 use super::{FetchedSong, LinkKind, Origin, Result, SockseekError, spotify};
 use crate::audio::{Loudness, Normalizer};
 use crate::config::SockseekConfig;
@@ -31,6 +32,14 @@ pub struct Fetcher {
     normalizer: Normalizer,
     downloads: Inflight<Result<Option<PathBuf>>>,
     measurements: Inflight<Option<Loudness>>,
+}
+
+/// A song to download: its cache key, search string or link, and who watches the download
+struct SongRequest {
+    key: String,
+    query: String,
+    kind: InputKind,
+    status: StatusSender,
 }
 
 pub(super) struct FetchSettings {
@@ -68,19 +77,55 @@ impl Fetcher {
     }
 
     /// One song (cache, Soulseek, then YouTube), or `None` when nothing was found. `link` is the kind of
-    /// link the query is (a playlist link gives its first song), or `None` for a search string.
-    pub async fn fetch_song(self: &Arc<Self>, query: &str, link: Option<LinkKind>) -> Result<Option<Arc<FetchedSong>>> {
+    /// link the query is (a playlist link gives its first song), or `None` for a search string. `status`
+    /// follows the download.
+    pub async fn fetch_song(
+        self: &Arc<Self>,
+        query: &str,
+        link: Option<LinkKind>,
+        status: &StatusSender,
+    ) -> Result<Option<Arc<FetchedSong>>> {
         let (query, kind) = self.searchable(query, link).await?;
         if query.is_empty() {
             return Ok(None);
         }
         let key = SongCache::key_of(&query);
         let Some(path) = self.cache.lookup(&key) else {
-            return self.downloaded_song(key, query, kind).await;
+            return self.downloaded_song(SongRequest { key, query, kind, status: status.clone() }).await;
         };
         SongCache::mark_used(&path);
         let probe = Probe::read(&path).await;
         Ok(Some(self.cached_song(key, query, path, true, &probe)))
+    }
+
+    /// Another version of a Soulseek song: it is searched again, without the users who shared wrong versions.
+    /// `None` when there is no other version.
+    pub async fn other_version(
+        self: &Arc<Self>,
+        song: &FetchedSong,
+        status: &StatusSender,
+    ) -> Result<Option<Arc<FetchedSong>>> {
+        if !song.is_settled() {
+            status.send_replace(FetchStatus::Joining);
+            song.settled().await;
+        }
+        if self.cache.read_meta(&song.key).user.is_none() {
+            return Err(SockseekError::new("the Soulseek user who shared this song is not known"));
+        }
+        self.cache.reject(&song.key).map_err(io_error)?;
+        let request = SongRequest {
+            key: song.key.clone(),
+            query: song.query.clone(),
+            kind: InputKind::Search,
+            status: status.clone(),
+        };
+        self.downloaded_song(request).await
+    }
+
+    /// Whether another version can be looked for: the song comes from a known Soulseek user (or is still
+    /// downloading)
+    pub fn has_other_versions(&self, song: &FetchedSong) -> bool {
+        song.origin != Origin::YouTube && (!song.is_settled() || self.cache.read_meta(&song.key).user.is_some())
     }
 
     /// The song of a download button: from the cache, or fetched again when it was evicted
@@ -90,7 +135,7 @@ impl Fetcher {
             let probe = Probe::read(&path).await;
             return Ok(Some(self.cached_song(key.into(), meta.query, path, true, &probe)));
         }
-        if meta.query.is_empty() { Ok(None) } else { self.fetch_song(&meta.query, None).await }
+        if meta.query.is_empty() { Ok(None) } else { self.fetch_song(&meta.query, None, &unwatched()).await }
     }
 
     /// The file of a song, fetched again when it was evicted from the cache
@@ -99,7 +144,7 @@ impl Fetcher {
         if let Some(path) = song.file().filter(|path| path.exists()) {
             return Ok(Some(path));
         }
-        let Some(refetched) = self.fetch_song(&song.query, None).await? else {
+        let Some(refetched) = self.fetch_song(&song.query, None, &unwatched()).await? else {
             return Ok(None);
         };
         refetched.settled().await;
@@ -126,19 +171,17 @@ impl Fetcher {
     }
 
     /// Downloads a song; with streaming on, returns it as soon as it can be played while it downloads
-    async fn downloaded_song(
-        self: &Arc<Self>,
-        key: String,
-        query: String,
-        kind: InputKind,
-    ) -> Result<Option<Arc<FetchedSong>>> {
+    async fn downloaded_song(self: &Arc<Self>, request: SongRequest) -> Result<Option<Arc<FetchedSong>>> {
         let (stream_to, stream) = oneshot::channel();
         let stream_to = self.settings.stream.then_some(stream_to);
-        let (task, _) = self.downloads.join_or_start(&key, || {
+        let (key, query, status) = (request.key.clone(), request.query.clone(), request.status.clone());
+        let (task, started) = self.downloads.join_or_start(&key, || {
             let fetcher = self.clone();
-            let (key, query) = (key.clone(), query.clone());
-            async move { fetcher.download(&key, &query, kind, stream_to).await }
+            async move { fetcher.download(request, stream_to).await }
         });
+        if !started {
+            status.send_replace(FetchStatus::Joining);
+        }
         tokio::select! {
             biased;
             downloaded = task.clone() => self.song_from_download(key, query, downloaded).await,
@@ -245,31 +288,28 @@ impl Fetcher {
 
     async fn download(
         self: Arc<Self>,
-        key: &str,
-        query: &str,
-        kind: InputKind,
+        request: SongRequest,
         stream_to: Option<oneshot::Sender<PathBuf>>,
     ) -> Result<Option<PathBuf>> {
         let job = Job {
-            input: query.into(),
-            kind,
+            input: request.query.clone(),
+            kind: request.kind,
             mode: SearchMode::Song,
             max_tracks: 1,
             timeout: self.settings.song_timeout,
             idle_timeout: self.settings.song_timeout,
+            banned_users: self.cache.read_meta(&request.key).rejected_users,
         };
-        let mut downloads = self.daemon.start(job, stream_to).await?;
-        match downloads.recv().await {
-            Some(download) => {
-                let download = download?;
-                let probe = Probe::read(&download.path).await;
-                Ok(Some(self.ingest(key, query, &download, &probe).await?))
-            }
-            None => {
-                tracing::info!("nothing found for {query:?}");
-                Ok(None)
-            }
-        }
+        let watchers = Watchers { stream_to, status: Some(request.status.clone()) };
+        let mut downloads = self.daemon.start(job, watchers).await?;
+        let Some(download) = downloads.recv().await else {
+            tracing::info!("nothing found for {:?}", request.query);
+            return Ok(None);
+        };
+        let download = download?;
+        request.status.send_replace(FetchStatus::Storing);
+        let probe = Probe::read(&download.path).await;
+        Ok(Some(self.ingest(&request.key, &request.query, &download, &probe).await?))
     }
 
     /// Moves a downloaded file into the cache, with its artwork and metadata
@@ -278,7 +318,13 @@ impl Fetcher {
         let destination = self.cache.path_for(key, extension).map_err(io_error)?;
         move_file(&download.path, &destination).await.map_err(io_error)?;
         self.artwork.store_cover(query, &destination, probe).await;
-        let meta = CacheMeta { origin: download.origin, query: query.into(), loudness: None };
+        let meta = CacheMeta {
+            origin: download.origin,
+            query: query.into(),
+            loudness: None,
+            user: download.user.clone(),
+            rejected_users: self.cache.read_meta(key).rejected_users,
+        };
         self.cache.write_meta(key, &meta).map_err(io_error)?;
         Ok(destination)
     }
@@ -291,6 +337,11 @@ async fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     tokio::fs::rename(&partial, to).await?;
     let _ = tokio::fs::remove_file(from).await;
     Ok(())
+}
+
+/// A status nobody watches
+pub(super) fn unwatched() -> StatusSender {
+    StatusSender::default()
 }
 
 fn io_error(error: std::io::Error) -> SockseekError {

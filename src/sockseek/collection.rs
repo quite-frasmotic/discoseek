@@ -8,8 +8,8 @@ use futures::StreamExt;
 use tokio::sync::mpsc;
 
 use super::cache::SongCache;
-use super::daemon::{Download, Downloads, InputKind, Job, SearchMode};
-use super::fetch::{SongStream, clean_query};
+use super::daemon::{Download, Downloads, InputKind, Job, SearchMode, Watchers};
+use super::fetch::{SongStream, clean_query, unwatched};
 use super::media::Probe;
 use super::{FetchedSong, Fetcher, LinkKind, Result, spotify};
 
@@ -55,13 +55,14 @@ impl Fetcher {
             max_tracks: self.settings.playlist_max_songs,
             timeout: ONE_HOUR,
             idle_timeout: self.settings.playlist_idle_timeout,
+            banned_users: Vec::new(),
         }
     }
 
     /// Each file of the job is ingested into the cache and sent on. `origin` (the link or search) keys the
     /// cache entries of its files.
     async fn send_downloads(self: &Arc<Self>, job: Job, origin: &str, sender: &SongSender) {
-        let mut downloads = match self.daemon.start(job, None).await {
+        let mut downloads = match self.daemon.start(job, Watchers::default()).await {
             Ok(downloads) => downloads,
             Err(error) => return drop(sender.send(Err(error)).await),
         };
@@ -126,7 +127,7 @@ impl Fetcher {
 
     /// A song that is completely downloaded, so it holds its place in the concurrency limit until then
     async fn settled_song(self: &Arc<Self>, query: String) -> Result<Option<Arc<FetchedSong>>> {
-        let song = self.fetch_song(&query, None).await?;
+        let song = self.fetch_song(&query, None, &unwatched()).await?;
         let Some(song) = song else { return Ok(None) };
         Ok(song.settled().await.then_some(song))
     }

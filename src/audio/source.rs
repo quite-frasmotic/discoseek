@@ -6,9 +6,9 @@ use std::ffi::OsString;
 use std::io;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::task::{Context, Poll, ready};
+use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
 use songbird::input::{
@@ -102,10 +102,25 @@ struct Replacement {
 struct SwapSlot {
     position: AtomicU64,
     pending: Mutex<Option<Replacement>>,
+    /// The stream waits at its end for a replacement while this is set
+    holding_end: AtomicBool,
+    waiting: Mutex<Option<Waker>>,
 }
 
-/// Continues a playing song from another stream. It does nothing once the song is over.
-#[derive(Clone)]
+impl SwapSlot {
+    fn has_pending(&self) -> bool {
+        lock(&self.pending).is_some()
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = lock(&self.waiting).take() {
+            waker.wake();
+        }
+    }
+}
+
+/// Continues a playing song from another stream. It does nothing once the song is over. Dropping it lets a
+/// stream held at its end (see [`Self::hold_end`]) end.
 pub struct SwapHandle(Weak<SwapSlot>);
 
 impl SwapHandle {
@@ -118,8 +133,26 @@ impl SwapHandle {
     /// [`Self::position`]); the part that was played meanwhile is skipped. False when the song is over.
     pub fn swap(&self, stream: FfmpegStream, start: u64) -> bool {
         let Some(slot) = self.0.upgrade() else { return false };
-        *slot.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Replacement { stream, start });
+        *lock(&slot.pending) = Some(Replacement { stream, start });
+        slot.wake();
         true
+    }
+
+    /// The stream does not end when its source ends early (a download read while it grows), but waits for a
+    /// replacement, until this handle is dropped
+    pub fn hold_end(&self) {
+        if let Some(slot) = self.0.upgrade() {
+            slot.holding_end.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for SwapHandle {
+    fn drop(&mut self) {
+        if let Some(slot) = self.0.upgrade() {
+            slot.holding_end.store(false, Ordering::Relaxed);
+            slot.wake();
+        }
     }
 }
 
@@ -139,10 +172,24 @@ impl SwappableStream {
     }
 
     fn take_pending(&mut self) {
-        let pending = self.slot.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let pending = lock(&self.slot.pending).take();
         if pending.is_some() {
             self.next = pending;
         }
+    }
+
+    /// At the end of the current stream: Ready(true) when a replacement arrived, Ready(false) when the stream
+    /// ends, Pending while it is held for a replacement
+    fn poll_replacement(&self, cx: &mut Context<'_>) -> Poll<bool> {
+        let slot = &self.slot;
+        if !slot.holding_end.load(Ordering::Relaxed) {
+            return Poll::Ready(slot.has_pending());
+        }
+        *lock(&slot.waiting) = Some(cx.waker().clone());
+        if slot.has_pending() || !slot.holding_end.load(Ordering::Relaxed) {
+            return Poll::Ready(slot.has_pending());
+        }
+        Poll::Pending
     }
 
     /// Reads the replacement up to the current position. Ready(true) when it got there, Ready(false) when it
@@ -195,20 +242,30 @@ impl SwappableStream {
 impl AsyncRead for SwappableStream {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        this.take_pending();
-        let _ = this.poll_switch(cx);
-        let read = ready!(this.poll_read_current(cx, buf))?;
-        if read == 0 && this.next.is_some() {
-            // The current stream ended while its replacement catches up: wait for it
-            ready!(this.poll_switch(cx));
-            if this.next.is_none() {
-                return Pin::new(this).poll_read(cx, buf);
+        loop {
+            this.take_pending();
+            let _ = this.poll_switch(cx);
+            let read = ready!(this.poll_read_current(cx, buf))?;
+            if read > 0 {
+                this.position += read as u64;
+                this.slot.position.store(this.position, Ordering::Relaxed);
+                return Poll::Ready(Ok(()));
+            }
+            if this.next.is_some() {
+                // The current stream ended while its replacement catches up: wait for it
+                ready!(this.poll_switch(cx));
+                if this.next.is_some() {
+                    return Poll::Ready(Ok(()));
+                }
+            } else if !ready!(this.poll_replacement(cx)) {
+                return Poll::Ready(Ok(()));
             }
         }
-        this.position += read as u64;
-        this.slot.position.store(this.position, Ordering::Relaxed);
-        Poll::Ready(Ok(()))
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl AsyncSeek for SwappableStream {
@@ -282,5 +339,39 @@ mod tests {
         let playable = stream.into_input().make_playable_async(codecs, songbird::input::codecs::get_probe()).await;
         std::fs::remove_file(&path).unwrap();
         assert!(playable.is_ok(), "songbird cannot play the stream: {:?}", playable.err());
+    }
+
+    #[tokio::test]
+    async fn waits_at_its_end_for_the_finished_file() {
+        let Some(path) = test_file("hold").await else { return };
+        let last_second = (TEST_SECONDS - 1) * BYTES_PER_SECOND;
+        let (mut stream, swap) =
+            SwappableStream::new(Decoder::file(&path, last_second, "anull".into()).spawn().unwrap());
+        swap.hold_end();
+        let reader = tokio::spawn(async move {
+            let mut decoded = Vec::new();
+            stream.read_to_end(&mut decoded).await.map(|_| decoded.len() as u64)
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let position = swap.position().unwrap();
+        assert!(swap.swap(Decoder::file(&path, position, "anull".into()).spawn().unwrap(), position));
+        drop(swap);
+        let total = reader.await.unwrap().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(total.abs_diff(TEST_SECONDS * BYTES_PER_SECOND) < BYTES_PER_FRAME * 64, "decoded {total} bytes");
+    }
+
+    #[tokio::test]
+    async fn ends_when_no_replacement_comes() {
+        let Some(path) = test_file("release").await else { return };
+        let (mut stream, swap) = SwappableStream::new(Decoder::file(&path, 0, "anull".into()).spawn().unwrap());
+        swap.hold_end();
+        let reader = tokio::spawn(async move { stream.read_to_end(&mut Vec::new()).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!reader.is_finished(), "the stream ended while held");
+        drop(swap);
+        let total = tokio::time::timeout(Duration::from_secs(5), reader).await.unwrap().unwrap().unwrap() as u64;
+        std::fs::remove_file(&path).unwrap();
+        assert!(total.abs_diff(TEST_SECONDS * BYTES_PER_SECOND) < BYTES_PER_FRAME * 64, "decoded {total} bytes");
     }
 }

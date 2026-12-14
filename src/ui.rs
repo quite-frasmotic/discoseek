@@ -1,25 +1,28 @@
 //! The messages the bot sends, formatted as embeds, and the answers to interactions.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use serenity::all::{
     ButtonStyle, Colour, CreateActionRow, CreateAttachment, CreateButton, CreateComponent, CreateEmbed,
-    CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage, Http,
-    InteractionId,
+    CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage,
+    EditInteractionResponse, Http, InteractionId,
 };
 
+use crate::audio::Normalizer;
 use crate::subsonic::{Album, Playlist};
 use crate::track::{Track, duration};
 
 const EMBED_COLOUR: Colour = Colour::new(0x50C470);
+const TITLE_LIMIT: usize = 256;
 const DESCRIPTION_LIMIT: usize = 4096;
 const MORE_SUFFIX_RESERVE: usize = "**And 999 more...**".len();
 const THUMBNAIL_NAME: &str = "cover.jpg";
 const DOWNLOAD_EMOJI: char = '⬇';
 
 pub fn embed(title: &str, description: Option<&str>) -> CreateEmbed<'static> {
-    let embed = CreateEmbed::new().colour(EMBED_COLOUR).title(title.to_owned());
+    let embed = CreateEmbed::new().colour(EMBED_COLOUR).title(truncate(title, TITLE_LIMIT));
     match description {
         Some(description) => embed.description(truncate(description, DESCRIPTION_LIMIT)),
         None => embed,
@@ -33,8 +36,7 @@ pub struct Reply {
     pub description: Option<String>,
     pub thumbnail: Option<PathBuf>,
     pub ephemeral: bool,
-    /// The id of a "Download" button
-    pub download: Option<String>,
+    pub buttons: Vec<CreateButton<'static>>,
 }
 
 impl Reply {
@@ -56,11 +58,16 @@ impl Reply {
         self
     }
 
+    pub fn button(mut self, button: CreateButton<'static>) -> Self {
+        self.buttons.push(button);
+        self
+    }
+
     fn components(&self) -> Vec<CreateComponent<'static>> {
-        let Some(id) = &self.download else { return Vec::new() };
-        let button =
-            CreateButton::new(id.clone()).label("Download").emoji(DOWNLOAD_EMOJI).style(ButtonStyle::Secondary);
-        vec![CreateComponent::ActionRow(CreateActionRow::buttons(vec![button]))]
+        if self.buttons.is_empty() {
+            return Vec::new();
+        }
+        vec![CreateComponent::ActionRow(CreateActionRow::buttons(self.buttons.clone()))]
     }
 
     async fn parts(&self) -> (CreateEmbed<'static>, Option<CreateAttachment<'static>>) {
@@ -79,22 +86,27 @@ impl Reply {
     }
 }
 
-/// Answers an interaction, or follows it up once it was answered (or deferred)
+const UNANSWERED: u8 = 0;
+/// The answer shows that the bot is thinking, or a status, until the reply replaces it
+const DEFERRED: u8 = 1;
+const ANSWERED: u8 = 2;
+
+/// Answers an interaction, or follows it up once it was answered
 pub struct Responder<'a> {
     http: &'a Http,
     id: InteractionId,
     token: &'a str,
-    answered: AtomicBool,
+    state: AtomicU8,
 }
 
 impl<'a> Responder<'a> {
     pub fn new(http: &'a Http, id: InteractionId, token: &'a str) -> Self {
-        Self { http, id, token, answered: AtomicBool::new(false) }
+        Self { http, id, token, state: AtomicU8::new(UNANSWERED) }
     }
 
     /// Shows that the bot is thinking: fetching a song can take over a minute
     pub async fn defer(&self) {
-        if self.answered.swap(true, Ordering::Relaxed) {
+        if self.state.compare_exchange(UNANSWERED, DEFERRED, Ordering::Relaxed, Ordering::Relaxed).is_err() {
             return;
         }
         let defer = CreateInteractionResponse::Defer(CreateInteractionResponseMessage::new());
@@ -103,11 +115,22 @@ impl<'a> Responder<'a> {
         }
     }
 
+    /// Shows what the bot is doing in the deferred answer, until the reply replaces it
+    pub async fn show_status(&self, title: &str, status: &str) {
+        if self.state.load(Ordering::Relaxed) != DEFERRED {
+            return;
+        }
+        let message = EditInteractionResponse::new().embed(embed(title, Some(status)));
+        if let Err(error) = message.execute(self.http, self.token).await {
+            tracing::warn!("showing the status {status:?} failed: {error}");
+        }
+    }
+
     pub async fn send(&self, reply: Reply) {
-        let result = if self.answered.swap(true, Ordering::Relaxed) {
-            self.follow_up(&reply).await
-        } else {
-            self.respond(&reply).await
+        let result = match self.state.swap(ANSWERED, Ordering::Relaxed) {
+            UNANSWERED => self.respond(&reply).await,
+            DEFERRED => edit_answer(self.http, self.token, &reply).await,
+            _ => self.follow_up(&reply).await,
         };
         if let Err(error) = result {
             tracing::error!("sending the message {:?} failed: {error}", reply.title);
@@ -116,6 +139,17 @@ impl<'a> Responder<'a> {
 
     pub async fn error(&self, message: impl Into<String>) {
         self.send(Reply::error(message)).await;
+    }
+
+    /// Replaces the message of the button that was pressed
+    pub async fn update_message(&self, reply: Reply) {
+        self.state.store(ANSWERED, Ordering::Relaxed);
+        let (embed, _) = reply.parts().await;
+        let message = CreateInteractionResponseMessage::new().embed(embed).components(reply.components());
+        let update = CreateInteractionResponse::UpdateMessage(message);
+        if let Err(error) = update.execute(self.http, self.id, self.token).await {
+            tracing::error!("updating the message {:?} failed: {error}", reply.title);
+        }
     }
 
     /// Posts a file, or a plain text, in a new message
@@ -155,6 +189,33 @@ impl<'a> Responder<'a> {
     }
 }
 
+/// Edits the answer to an interaction later, from another task (Discord allows it for 15 minutes)
+pub struct AnswerEditor {
+    http: Arc<Http>,
+    token: String,
+}
+
+impl AnswerEditor {
+    pub fn new(http: Arc<Http>, token: String) -> Self {
+        Self { http, token }
+    }
+
+    pub async fn edit(&self, reply: &Reply) {
+        if let Err(error) = edit_answer(&self.http, &self.token, reply).await {
+            tracing::warn!("updating the message {:?} failed: {error}", reply.title);
+        }
+    }
+}
+
+async fn edit_answer(http: &Http, token: &str, reply: &Reply) -> serenity::Result<()> {
+    let (embed, thumbnail) = reply.parts().await;
+    let mut message = EditInteractionResponse::new().embed(embed).components(reply.components()).clear_attachments();
+    if let Some(thumbnail) = thumbnail {
+        message = message.new_attachment(thumbnail);
+    }
+    message.execute(http, token).await.map(drop)
+}
+
 /// The entries numbered, as many as fit in an embed, then how many more there are
 pub fn numbered_list(entries: &[String], heading: &str) -> String {
     let mut output = heading.to_owned();
@@ -168,13 +229,39 @@ pub fn numbered_list(entries: &[String], heading: &str) -> String {
     output
 }
 
-pub fn track_added(user: &str, track: &Track, cover: PathBuf) -> Reply {
-    let info = track.info();
-    let quality = track.quality();
-    let description = if quality.is_empty() { info.summary() } else { format!("{}\n{quality}", info.summary()) };
-    Reply { download: Some(track.download_id()), ..Reply::new(format!("{user} added track to queue")) }
-        .description(description)
-        .thumbnail(cover)
+/// The message about a track that was added to the queue
+pub struct TrackAdded {
+    pub title: String,
+    pub track: Track,
+    pub cover: PathBuf,
+}
+
+impl TrackAdded {
+    pub fn reply(&self, normalizer: Normalizer) -> Reply {
+        let info = self.track.info();
+        let lines = [info.summary(), self.track.quality(), loudness_line(&self.track, normalizer).unwrap_or_default()];
+        let description = lines.into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
+        let download = CreateButton::new(self.track.download_id())
+            .label("Download")
+            .emoji(DOWNLOAD_EMOJI)
+            .style(ButtonStyle::Secondary);
+        Reply::new(self.title.clone()).description(description).thumbnail(self.cover.clone()).button(download)
+    }
+}
+
+/// How the loudness of a fetched song is normalised: on the fly until it is measured. `None` for library
+/// songs (always on the fly), and when loudness normalisation is off.
+fn loudness_line(track: &Track, normalizer: Normalizer) -> Option<String> {
+    let Track::Fetched(song) = track else { return None };
+    if !normalizer.measures() {
+        return None;
+    }
+    let line = match (song.is_settled(), song.loudness()) {
+        (false, _) => "🔊 Normalising the loudness on the fly while it is measured...",
+        (true, Some(_)) => "🔊 Loudness measured: normalised precisely",
+        (true, None) => "🔊 The loudness could not be measured: normalised on the fly",
+    };
+    Some(line.into())
 }
 
 pub fn album_added(user: &str, album: &Album, cover: PathBuf) -> Reply {

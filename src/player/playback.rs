@@ -40,7 +40,10 @@ impl Player {
                 Next::Track(_) => {}
                 Next::QueueEmpty(_) if self.is_adding_collection() => return,
                 Next::QueueEmpty(previous) if self.queue_autoplay_track(app, previous.as_ref()).await => {}
-                Next::QueueEmpty(_) => return self.notify("Playback ended", None).await,
+                Next::QueueEmpty(_) => {
+                    self.show_track_in_voice_status(app).await;
+                    return self.notify("Playback ended", None).await;
+                }
             }
         }
     }
@@ -81,6 +84,7 @@ impl Player {
             tokio::spawn(continue_from_finished_file(app.clone(), song.clone(), audio.swap, audio.from_growing_file));
         }
         self.state().playback = Playback::Playing(track, handle);
+        self.show_track_in_voice_status(app).await;
         true
     }
 
@@ -162,6 +166,10 @@ async fn prepare_audio(app: &App, track: &Track) -> anyhow::Result<PreparedAudio
         Track::Fetched(song) => fetched_song_decoder(app, song).await?,
     };
     let (stream, swap) = SwappableStream::new(decoder.spawn()?);
+    if from_growing_file {
+        // Reading a download can end early (a stall, or data the peer rewrote): wait for the finished file
+        swap.hold_end();
+    }
     Ok(PreparedAudio { input: stream.into_input(), swap, from_growing_file })
 }
 

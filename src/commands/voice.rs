@@ -21,7 +21,7 @@ impl Invocation<'_> {
         };
         self.responder.defer().await;
         let player = self.player_for_playback();
-        if voice_channel(self.app, self.guild).await.is_none() {
+        if self.app.voice_channel(self.guild).await.is_none() {
             if !self.join(channel).await {
                 return None;
             }
@@ -32,7 +32,7 @@ impl Invocation<'_> {
 
     /// True when the bot is in a voice channel; otherwise tells the user
     pub async fn require_voice(&self) -> bool {
-        let connected = voice_channel(self.app, self.guild).await.is_some();
+        let connected = self.app.voice_channel(self.guild).await.is_some();
         if !connected {
             self.responder.error("Not currently connected to a voice channel.").await;
         }
@@ -78,22 +78,17 @@ pub async fn leave_when_alone(app: Arc<App>, ctx: Context, guild: GuildId) {
     if !is_alone(&app, &ctx, guild).await {
         return;
     }
+    let player = app.players.get(guild);
+    player.reset();
+    player.show_track_in_voice_status(&app).await;
     if let Err(error) = app.songbird.remove(guild).await {
         tracing::error!("leaving the voice channel failed: {error}");
     }
-    app.players.get(guild).reset();
     tracing::info!("disconnected and cleared the queue as nobody else is in the voice channel");
 }
 
-/// The voice channel the bot is connected to
-async fn voice_channel(app: &App, guild: GuildId) -> Option<ChannelId> {
-    let call = app.songbird.get(guild)?;
-    let channel = call.lock().await.current_channel()?;
-    Some(ChannelId::new(channel.get()))
-}
-
 async fn is_alone(app: &App, ctx: &Context, guild: GuildId) -> bool {
-    let Some(channel) = voice_channel(app, guild).await else { return false };
+    let Some(channel) = app.voice_channel(guild).await else { return false };
     listeners(ctx, guild, channel, ctx.cache.current_user().id) == 0
 }
 

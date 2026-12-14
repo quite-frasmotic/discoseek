@@ -1,6 +1,6 @@
 //! What Discord shows of the slash commands.
 
-use serenity::all::{CommandOptionType, CreateCommand, CreateCommandOption};
+use serenity::all::{CommandOptionType, CreateCommand, CreateCommandOption, Permissions};
 
 const PLAY_QUERY: &str =
     "A search query, or a Spotify/YouTube link; add \"album\" or \"full album\" to queue a whole album";
@@ -36,6 +36,9 @@ pub fn definitions() -> Vec<CreateCommand<'static>> {
             .add_string_choice("Random", "random")
             .add_string_choice("Similar", "similar"),
         ),
+        command("wrong", "The current Soulseek song is the wrong version: play another one"),
+        command("settings", "Change the bot's settings for this server")
+            .default_member_permissions(Permissions::MANAGE_GUILD),
     ]
 }
 

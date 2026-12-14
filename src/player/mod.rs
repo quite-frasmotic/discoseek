@@ -3,6 +3,7 @@
 mod collection;
 mod playback;
 mod state;
+mod voice_status;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -14,6 +15,7 @@ use serenity::all::{GenericChannelId, GuildId, Http};
 use songbird::tracks::TrackHandle;
 use tokio::task::AbortHandle;
 
+use crate::settings::GuildSettings;
 use crate::track::Track;
 use crate::ui;
 
@@ -44,6 +46,7 @@ struct PlayerState {
     /// The track that played last, to find a similar one for autoplay
     previous: Option<Track>,
     autoplay: AutoplayMode,
+    settings: GuildSettings,
     notifier: Option<Notifier>,
     collection: Option<AbortHandle>,
 }
@@ -68,6 +71,16 @@ impl Player {
 
     pub fn enqueue_next(&self, track: Track) {
         self.state().queue.push_front(track);
+    }
+
+    /// Plays `track` in place of the current track
+    pub fn play_instead(&self, track: Track) {
+        self.enqueue_next(track);
+        if let Some(handle) = self.track_handle()
+            && let Err(error) = handle.stop()
+        {
+            tracing::warn!("stopping the current track failed: {error}");
+        }
     }
 
     /// Empties the queue and stops adding the songs of a playlist or album
@@ -108,6 +121,14 @@ impl Player {
 
     pub fn set_autoplay(&self, mode: AutoplayMode) {
         self.state().autoplay = mode;
+    }
+
+    pub fn settings(&self) -> GuildSettings {
+        self.state().settings
+    }
+
+    pub fn set_settings(&self, settings: GuildSettings) {
+        self.state().settings = settings;
     }
 
     pub fn set_notifier(&self, notifier: Notifier) {

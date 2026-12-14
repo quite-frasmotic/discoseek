@@ -8,12 +8,14 @@ use serenity::all::{ApplicationId, Command, Context, EventHandler, FullEvent, In
 use crate::app::App;
 use crate::commands;
 
-/// What the bot does in a guild: post player notifications and play audio in voice channels
+/// What the bot does in a guild: post player notifications, play audio in voice channels and show the track
+/// in the voice channel's status
 const INVITE_PERMISSIONS: Permissions = Permissions::VIEW_CHANNEL
     .union(Permissions::SEND_MESSAGES)
     .union(Permissions::EMBED_LINKS)
     .union(Permissions::CONNECT)
-    .union(Permissions::SPEAK);
+    .union(Permissions::SPEAK)
+    .union(Permissions::SET_VOICE_CHANNEL_STATUS);
 
 #[derive(Default)]
 pub struct Handler {
@@ -84,7 +86,7 @@ mod tests {
     #[test]
     fn invite_link_asks_for_commands_and_voice_permissions() {
         let link = invite_link(ApplicationId::new(123));
-        let expected = "client_id=123&scope=bot+applications.commands&permissions=3165184";
+        let expected = "client_id=123&scope=bot+applications.commands&permissions=281474979875840";
         assert_eq!(link, format!("https://discord.com/oauth2/authorize?{expected}"));
     }
 }

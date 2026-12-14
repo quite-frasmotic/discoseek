@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use serenity::all::{ChannelId, GuildId};
 use songbird::Songbird;
 
 use crate::audio::Normalizer;
@@ -49,6 +50,13 @@ impl App {
             Ok(()) => tracing::info!("queues saved"),
             Err(error) => tracing::error!("saving the queues failed: {error:#}"),
         }
+    }
+
+    /// The voice channel the bot is connected to in the guild
+    pub async fn voice_channel(&self, guild: GuildId) -> Option<ChannelId> {
+        let call = self.songbird.get(guild)?;
+        let channel = call.lock().await.current_channel()?;
+        Some(ChannelId::new(channel.get()))
     }
 
     /// Keeps the cache of fetched songs within its limit, sparing the songs that are queued or playing

@@ -4,7 +4,10 @@ mod autocomplete;
 mod control;
 mod definitions;
 mod play;
+mod settings;
+mod status;
 mod voice;
+mod wrong;
 
 pub use voice::leave_when_alone;
 
@@ -17,6 +20,7 @@ pub use definitions::definitions;
 
 use crate::app::App;
 use crate::player::{Notifier, Player};
+use crate::settings::Setting;
 use crate::subsonic::SubsonicError;
 use crate::ui::Responder;
 
@@ -106,18 +110,35 @@ async fn dispatch(invocation: &Invocation<'_>) -> anyhow::Result<()> {
         "clear" => control::clear(invocation).await,
         "shuffle" => control::shuffle(invocation).await,
         "autoplay" => control::autoplay(invocation).await,
+        "wrong" => wrong::wrong(invocation).await,
+        "settings" => settings::show(invocation).await,
         other => anyhow::bail!("unknown command /{other}"),
     }
 }
 
-/// The "Download" button of a track
+/// A button: "Download" on a track, or one that switches a setting
 pub async fn run_component(app: &Arc<App>, ctx: &Context, component: &ComponentInteraction) {
     let responder = Responder::new(&ctx.http, component.id, &component.token);
-    let Some(download_id) = component.data.custom_id.strip_prefix("dl:") else { return };
+    let id = component.data.custom_id.as_str();
+    if let Some(download_id) = id.strip_prefix("dl:") {
+        return download_button(app, ctx, component, &responder, download_id).await;
+    }
+    if let Some(setting) = id.strip_prefix(settings::BUTTON_PREFIX).and_then(Setting::from_id) {
+        settings::toggle(app, &responder, component, setting).await;
+    }
+}
+
+async fn download_button(
+    app: &Arc<App>,
+    ctx: &Context,
+    component: &ComponentInteraction,
+    responder: &Responder<'_>,
+    download_id: &str,
+) {
     let limit = component.guild_id.map_or(BASE_UPLOAD_LIMIT, |guild| upload_limit(ctx, guild));
     responder.defer().await;
     match control::track_of_download_id(app, download_id).await {
-        Ok(Some(track)) => crate::download::send_track_file(app, &responder, &track, limit).await,
+        Ok(Some(track)) => crate::download::send_track_file(app, responder, &track, limit).await,
         Ok(None) => responder.error("This track is no longer available.").await,
         Err(error) => {
             tracing::error!("finding the track to download failed: {error:#}");

@@ -32,6 +32,8 @@ A Discord music bot that seamlessly streams music from your personal music serve
 | `/autoplay` | Toggle autoplay |
 | `/playlists` | List available playlists |
 | `/playlist` | Play a library playlist |
+| `/wrong` | The current Soulseek song is the wrong version: play another one, shared by someone else |
+| `/settings` | Change the bot's settings for this server (needs the Manage Server permission): show the playing track as the voice channel's status |
 
 ---
 
@@ -56,8 +58,8 @@ A Discord music bot that seamlessly streams music from your personal music serve
 4. Under the TOKEN section, click **Reset Token** and copy your new token
 5. No privileged gateway intents are needed; the slash commands are registered automatically on start
 6. Once the bot is running, open the invite link it logs on start to add it to your server. It asks for the `bot` and
-   `applications.commands` scopes with the `View Channels`, `Send Messages`, `Embed Links`, `Connect` and `Speak`
-   permissions
+   `applications.commands` scopes with the `View Channels`, `Send Messages`, `Embed Links`, `Connect`, `Speak` and
+   `Set Voice Channel Status` permissions
 
 ### Step 2 — Gather Required Information
 

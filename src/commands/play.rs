@@ -4,16 +4,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
+use tokio::sync::watch;
 
 use super::Invocation;
+use super::status::with_status;
 use crate::app::App;
+use crate::audio::Normalizer;
 use crate::player::Player;
-use crate::sockseek::{Fetcher, Link, LinkKind, SongStream};
+use crate::sockseek::{FetchedSong, Fetcher, Link, LinkKind, SongStream};
 use crate::subsonic::SearchCounts;
 use crate::track::Track;
-use crate::ui::{self, Reply};
+use crate::ui::{self, AnswerEditor, Reply, TrackAdded};
 
-const SOCKSEEK_DISABLED_MESSAGE: &str = "Soulseek is not configured (SOCKSEEK_URL is not set).";
+pub const SOCKSEEK_DISABLED_MESSAGE: &str = "Soulseek is not configured (SOCKSEEK_URL is not set).";
 
 static ALBUM_TERMS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:full\s+)?album\b").unwrap());
 
@@ -44,7 +47,7 @@ pub async fn play(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     }
     let Some(track) = find_track(invocation, query, link).await? else { return Ok(()) };
     player.enqueue([track.clone()]);
-    track_added(invocation, &player, &track).await;
+    track_added(invocation, &player, track, "added track to queue").await;
     Ok(())
 }
 
@@ -54,7 +57,7 @@ pub async fn play_next(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     let query = invocation.text_option("query");
     let Some(track) = find_track(invocation, query, Link::parse(query)).await? else { return Ok(()) };
     player.enqueue_next(track.clone());
-    track_added(invocation, &player, &track).await;
+    track_added(invocation, &player, track, "added track to queue").await;
     Ok(())
 }
 
@@ -109,7 +112,9 @@ async fn fetch_external(invocation: &Invocation<'_>, query: &str, link: Option<L
         invocation.responder.error(SOCKSEEK_DISABLED_MESSAGE).await;
         return None;
     };
-    match fetcher.fetch_song(query, link).await {
+    let (status, updates) = watch::channel(Default::default());
+    let title = format!("Looking for {query}");
+    match with_status(&invocation.responder, &title, updates, fetcher.fetch_song(query, link, &status)).await {
         Ok(Some(song)) => Some(Track::Fetched(song)),
         Ok(None) => {
             invocation.responder.error(format!("Nothing found on Soulseek or YouTube for **{query}**.")).await;
@@ -162,11 +167,28 @@ async fn start_collection(
     Ok(())
 }
 
-async fn track_added(invocation: &Invocation<'_>, player: &Arc<Player>, track: &Track) {
-    let cover = cover_of(invocation.app, track).await;
-    invocation.responder.send(ui::track_added(invocation.user_name(), track, cover)).await;
+/// Tells that a track was queued (`action` says how), and starts it when nothing plays
+pub async fn track_added(invocation: &Invocation<'_>, player: &Arc<Player>, track: Track, action: &str) {
+    let cover = cover_of(invocation.app, &track).await;
+    let added = TrackAdded { title: format!("{} {action}", invocation.user_name()), track, cover };
+    let normalizer = invocation.app.normalizer;
+    invocation.responder.send(added.reply(normalizer)).await;
+    if let Track::Fetched(song) = &added.track
+        && normalizer.measures()
+        && !song.is_settled()
+    {
+        let editor = AnswerEditor::new(invocation.ctx.http.clone(), invocation.command.token.to_string());
+        tokio::spawn(update_when_measured(editor, song.clone(), added, normalizer));
+    }
     invocation.app.evict_cache();
     player.play_next(invocation.app).await;
+}
+
+/// Updates the message once the song is downloaded and its loudness measured
+async fn update_when_measured(editor: AnswerEditor, song: Arc<FetchedSong>, added: TrackAdded, normalizer: Normalizer) {
+    song.settled().await;
+    let added = TrackAdded { cover: song.cover_file(), ..added };
+    editor.edit(&added.reply(normalizer)).await;
 }
 
 async fn cover_of(app: &App, track: &Track) -> PathBuf {

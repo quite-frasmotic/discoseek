@@ -9,6 +9,7 @@ mod download;
 mod handler;
 mod logging;
 mod player;
+mod settings;
 mod sockseek;
 mod subsonic;
 mod track;

@@ -22,6 +22,12 @@ pub struct CacheMeta {
     #[serde(default)]
     pub query: String,
     pub loudness: Option<Loudness>,
+    /// The Soulseek user who shared the file
+    #[serde(default)]
+    pub user: Option<String>,
+    /// Soulseek users whose versions of the song were wrong
+    #[serde(default)]
+    pub rejected_users: Vec<String>,
 }
 
 pub struct SongCache {
@@ -55,6 +61,19 @@ impl SongCache {
 
     pub fn write_meta(&self, key: &str, meta: &CacheMeta) -> std::io::Result<()> {
         fs::write(self.meta_path(key), serde_json::to_vec(meta)?)
+    }
+
+    /// Removes the file of a song that is the wrong version, and remembers who shared it so that the next
+    /// download of the song comes from someone else
+    pub fn reject(&self, key: &str) -> std::io::Result<()> {
+        let mut meta = self.read_meta(key);
+        meta.rejected_users.extend(meta.user.take());
+        self.write_meta(key, &meta)?;
+        if let Some(path) = self.lookup(key) {
+            fs::remove_file(&path)?;
+            let _ = fs::remove_file(path.with_extension("jpg"));
+        }
+        Ok(())
     }
 
     /// Eviction deletes the least recently used files first
@@ -131,5 +150,21 @@ mod tests {
     fn keys_ignore_case() {
         assert_eq!(SongCache::key_of("Artist - Song"), SongCache::key_of("artist - song"));
         assert_eq!(SongCache::key_of("x").len(), KEY_LENGTH);
+    }
+
+    #[test]
+    fn rejects_the_user_of_a_wrong_version() {
+        let dir = std::env::temp_dir().join(format!("discoseek-cache-{}", std::process::id()));
+        let cache = SongCache::new(&dir, u64::MAX);
+        let audio = cache.path_for("key", "flac").unwrap();
+        fs::write(&audio, b"audio").unwrap();
+        let meta =
+            CacheMeta { user: Some("peer".into()), rejected_users: vec!["first".into()], ..CacheMeta::default() };
+        cache.write_meta("key", &meta).unwrap();
+        cache.reject("key").unwrap();
+        let meta = cache.read_meta("key");
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((meta.user, meta.rejected_users), (None, vec!["first".to_owned(), "peer".to_owned()]));
+        assert!(!audio.exists());
     }
 }

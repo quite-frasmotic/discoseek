@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::cache::is_audio;
+use super::status::{FetchStatus, StatusSender};
 use super::{Origin, Result, SockseekError};
 use crate::config::SockseekConfig;
 
@@ -46,12 +47,24 @@ pub struct Job {
     pub timeout: Duration,
     /// The job ends when no song finishes for this long
     pub idle_timeout: Duration,
+    /// Soulseek users whose files are not downloaded
+    pub banned_users: Vec<String>,
+}
+
+/// Who learns about a job while it runs
+#[derive(Default)]
+pub struct Watchers {
+    /// Receives the file being written as soon as a song starts downloading from Soulseek
+    pub stream_to: Option<oneshot::Sender<PathBuf>>,
+    pub status: Option<StatusSender>,
 }
 
 /// A downloaded file, as the bot sees it
 pub struct Download {
     pub path: PathBuf,
     pub origin: Origin,
+    /// The Soulseek user who shared the file
+    pub user: Option<String>,
 }
 
 pub type Downloads = mpsc::Receiver<Result<Download>>;
@@ -79,13 +92,8 @@ impl Daemon {
 
     /// Starts a job; its files arrive as they finish downloading. The job is cancelled when it ends or the
     /// receiver is dropped; its directory is deleted once the receiver is dropped, so the files can be moved
-    /// away first. `stream_to`, if given, receives the file being written as soon as a song starts downloading
-    /// from Soulseek.
-    pub async fn start(
-        self: &std::sync::Arc<Self>,
-        job: Job,
-        stream_to: Option<oneshot::Sender<PathBuf>>,
-    ) -> Result<Downloads> {
+    /// away first.
+    pub async fn start(self: &std::sync::Arc<Self>, job: Job, watchers: Watchers) -> Result<Downloads> {
         let job_dir = format!("{}/{}", self.output_dir, &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let workflow_id = self.submit(&job, &job_dir).await?;
         let (sender, receiver) = mpsc::channel(RESULT_BUFFER);
@@ -94,7 +102,7 @@ impl Daemon {
             workflow_id,
             job_dir: self.to_local(&job_dir)?,
             deadline: Deadline::new(job.timeout, job.idle_timeout),
-            stream_to,
+            watchers,
             sender,
         };
         tokio::spawn(poll.run(job.kind == InputKind::Search && job.mode == SearchMode::Album));
@@ -110,10 +118,7 @@ impl Daemon {
                 InputKind::YouTube => "YouTube",
             },
             "autoStartExtractedResult": true,
-            "options": {
-                "outputParentDir": job_dir,
-                "downloadSettings": { "operations": self.settings(job) },
-            },
+            "options": { "outputParentDir": job_dir, "downloadSettings": self.settings(job) },
         });
         let response = self.request(Method::POST, "/api/jobs/extract", Some(body)).await?;
         response["workflowid"]
@@ -122,21 +127,26 @@ impl Daemon {
             .ok_or_else(|| SockseekError::new("the sockseek daemon did not return a workflow id"))
     }
 
-    fn settings(&self, job: &Job) -> Vec<Value> {
-        let mut settings = vec![
-            ("Output.WriteIndex", json!(false)),
-            ("Skip.SkipExisting", json!(false)),
-            ("Extraction.MaxTracks", json!(job.max_tracks)),
-            ("YtDlp.UseYtdlp", json!(true)),
-        ];
+    /// The job's download settings, over the daemon's own
+    fn settings(&self, job: &Job) -> Value {
+        let mut extraction = json!({ "maxTracks": job.max_tracks });
+        let mut search = json!({});
         if job.kind == InputKind::Search {
-            let mode = if job.mode == SearchMode::Album { "Album" } else { "Song" };
-            settings.push(("Extraction.RequestedMode", json!(mode)));
+            extraction["requestedMode"] = json!(if job.mode == SearchMode::Album { "Album" } else { "Song" });
             if job.mode == SearchMode::Song {
-                settings.push(("Search.FastSearch", json!(self.fast_search)));
+                search["fastSearch"] = json!(self.fast_search);
             }
         }
-        settings.into_iter().map(|(path, value)| json!({"path": path, "value": value, "operation": "Set"})).collect()
+        if !job.banned_users.is_empty() {
+            search["necessaryCond"] = json!({ "bannedUsers": { "append": job.banned_users } });
+        }
+        json!({
+            "output": { "writeIndex": false },
+            "skip": { "skipExisting": false },
+            "extraction": extraction,
+            "search": search,
+            "ytDlp": { "useYtdlp": true },
+        })
     }
 
     async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
@@ -187,8 +197,7 @@ impl Daemon {
         if !matches!(enum_value(&job["terminaloutcome"]).as_str(), "succeeded" | "partialsuccess") {
             return Ok(None);
         }
-        let job_id = job["jobid"].as_str().unwrap_or_default();
-        let detail = self.request(Method::GET, &format!("/api/jobs/{job_id}"), None).await?;
+        let detail = self.job_detail(job).await?;
         let payload = &detail["payload"];
         let Some(daemon_path) = payload["downloadpath"].as_str().filter(|path| !path.is_empty()) else {
             return Ok(None);
@@ -203,7 +212,40 @@ impl Daemon {
         }
         let origin =
             if enum_value(&payload["downloadsource"]) == "fallback" { Origin::YouTube } else { Origin::Soulseek };
-        Ok(Some(Download { path, origin }))
+        let user = payload["resolvedusername"].as_str().map(str::to_owned).filter(|_| origin == Origin::Soulseek);
+        Ok(Some(Download { path, origin, user }))
+    }
+
+    async fn job_detail(&self, job: &Value) -> Result<Value> {
+        let job_id = job["jobid"].as_str().unwrap_or_default();
+        self.request(Method::GET, &format!("/api/jobs/{job_id}"), None).await
+    }
+
+    /// What the song job is doing; `None` when it is not running
+    async fn song_status(&self, job: &Value) -> Option<FetchStatus> {
+        let status = match enum_value(&job["activityphase"]).as_str() {
+            "waitingforsearchconcurrency" | "searchratelimited" | "searching" | "processingsearchresults" => {
+                FetchStatus::Searching { results: count(&job["discoveryrawresultcount"]) }
+            }
+            "downloading" => self.download_status(job).await,
+            "runningfallback" | "searchingfallback" | "downloadingfallback" | "processingfallback" => {
+                FetchStatus::YouTube
+            }
+            "organizing" | "runningoncomplete" => FetchStatus::Storing,
+            _ => return None,
+        };
+        Some(status)
+    }
+
+    async fn download_status(&self, job: &Value) -> FetchStatus {
+        let Ok(detail) = self.job_detail(job).await else {
+            return FetchStatus::Downloading { user: None, percent: None };
+        };
+        let payload = &detail["payload"];
+        FetchStatus::Downloading {
+            user: payload["resolvedusername"].as_str().map(str::to_owned),
+            percent: payload["file"]["progresspercent"].as_f64(),
+        }
     }
 }
 
@@ -213,7 +255,7 @@ struct Poll {
     workflow_id: String,
     job_dir: PathBuf,
     deadline: Deadline,
-    stream_to: Option<oneshot::Sender<PathBuf>>,
+    watchers: Watchers,
     sender: mpsc::Sender<Result<Download>>,
 }
 
@@ -245,11 +287,13 @@ impl Poll {
             let finished = enum_value(&workflow["summary"]["state"]) != "active";
             let jobs_path = format!("/api/jobs?workflowId={}&includeAll=true", self.workflow_id);
             let jobs = self.daemon.request(Method::GET, &jobs_path, None).await?;
+            let jobs = jobs.as_array().map_or(&[][..], Vec::as_slice);
             self.offer_stream();
+            self.report_status(jobs).await;
             if collect_folder {
                 self.send_finished_files(progress).await;
             } else {
-                self.send_song_results(jobs.as_array().map_or(&[][..], Vec::as_slice), progress).await?;
+                self.send_song_results(jobs, progress).await?;
             }
             if finished || self.sender.is_closed() {
                 return Ok(());
@@ -282,7 +326,7 @@ impl Poll {
         for path in finished_files(&self.job_dir) {
             if progress.seen_files.insert(path.clone()) {
                 self.deadline.progress();
-                self.send(Download { path, origin: Origin::Soulseek }, progress).await;
+                self.send(Download { path, origin: Origin::Soulseek, user: None }, progress).await;
             }
         }
     }
@@ -295,11 +339,22 @@ impl Poll {
 
     /// Hands over the first download in progress that can be played while it grows
     fn offer_stream(&mut self) {
-        if self.stream_to.as_ref().is_none_or(oneshot::Sender::is_closed) {
+        if self.watchers.stream_to.as_ref().is_none_or(oneshot::Sender::is_closed) {
             return;
         }
         if let Some(partial) = partial_download(&self.job_dir) {
-            let _ = self.stream_to.take().map(|sender| sender.send(partial));
+            let _ = self.watchers.stream_to.take().map(|sender| sender.send(partial));
+        }
+    }
+
+    /// Tells the status watcher what the running song job does
+    async fn report_status(&self, jobs: &[Value]) {
+        let Some(status) = &self.watchers.status else { return };
+        let running =
+            |job: &&Value| enum_value(&job["kind"]) == "song" && enum_value(&job["lifecyclestate"]) == "running";
+        let Some(job) = jobs.iter().find(running) else { return };
+        if let Some(current) = self.daemon.song_status(job).await {
+            status.send_if_modified(|shown| std::mem::replace(shown, current.clone()) != current);
         }
     }
 }
@@ -341,6 +396,11 @@ fn lower_keys(value: Value) -> Value {
 /// An enum value of the daemon, compared without case, "-" and "_"
 fn enum_value(value: &Value) -> String {
     value.as_str().unwrap_or("").replace(['-', '_'], "").to_lowercase()
+}
+
+/// A count the daemon gives as a number or a string
+fn count(value: &Value) -> u64 {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok()).unwrap_or(0)
 }
 
 fn error_text(body: &str) -> String {
@@ -408,5 +468,32 @@ mod tests {
     fn reads_extract_errors() {
         let job = json!({"kind": "Extract", "terminaloutcome": "Failed", "failuremessage": "bad link"});
         assert_eq!(extract_error(&job).as_deref(), Some("bad link"));
+    }
+
+    #[test]
+    fn sets_typed_download_settings() {
+        let daemon = Daemon {
+            http: Client::new(),
+            url: String::new(),
+            output_dir: String::new(),
+            output_mount: String::new(),
+            poll_interval: Duration::ZERO,
+            fast_search: true,
+        };
+        let job = Job {
+            input: "artist - title".into(),
+            kind: InputKind::Search,
+            mode: SearchMode::Song,
+            max_tracks: 1,
+            timeout: Duration::ZERO,
+            idle_timeout: Duration::ZERO,
+            banned_users: vec!["peer".into()],
+        };
+        let settings = daemon.settings(&job);
+        assert_eq!(settings["extraction"], json!({"maxTracks": 1, "requestedMode": "Song"}));
+        assert_eq!(
+            settings["search"],
+            json!({"fastSearch": true, "necessaryCond": {"bannedUsers": {"append": ["peer"]}}})
+        );
     }
 }
