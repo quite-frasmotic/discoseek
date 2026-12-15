@@ -1,5 +1,5 @@
 //! Loudness normalisation like Apple's Sound Check: a song gets one fixed volume change that brings it to the
-//! target loudness (-16 LUFS by default, as Sound Check), lowered to keep its peaks under the true peak limit.
+//! target loudness (-18 LUFS by default, the ReplayGain reference), lowered to keep its peaks under the true peak limit.
 //! It is never compressed.
 //!
 //! A song is measured once in the background (EBU R128): a fetched song after it is downloaded, a library song

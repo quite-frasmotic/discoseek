@@ -106,7 +106,7 @@ impl LoudnessConfig {
     fn from_env() -> anyhow::Result<Self> {
         Ok(Self {
             normalize: flag("NORMALIZE_AUDIO", true),
-            integrated: number("LOUDNORM_I", -16.0)?,
+            integrated: number("LOUDNORM_I", -18.0)?,
             true_peak: number("LOUDNORM_TP", -1.0)?,
         })
     }

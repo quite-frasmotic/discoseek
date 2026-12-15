@@ -76,7 +76,7 @@ Read from the environment or `data.env`.
 | `SPOTIFY_API` | `1` | `1` reads Spotify links without an account (max 100 songs); `0` passes them to sockseek |
 | `SPOTIFY_API_CONCURRENCY` | `3` | Spotify songs searched in parallel |
 | `NORMALIZE_AUDIO` | `1` | `0` uses ReplayGain tags only |
-| `LOUDNORM_I` | `-16` | Target loudness (LUFS); `-16` is a sensible reference loudness (used by Apple Music among others) |
+| `LOUDNORM_I` | `-18` | Target loudness (LUFS); `-18` matches typical ReplayGain tags |
 | `LOUDNORM_TP` | `-1` | True peak limit (dBTP); quiet songs are only raised this far |
 | `DOWNLOAD_MAX_MB` | `20` | Larger downloads go to the file host |
 
