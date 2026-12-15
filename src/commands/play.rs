@@ -54,7 +54,7 @@ pub async fn play(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     let Some(track) = find_track(invocation, query, link).await? else { return Ok(()) };
     player.enqueue([track.clone()]);
     let queue_position = shown_position(&player, player.queue_len());
-    track_added(invocation, &player, Addition { track, action: "added track to queue", queue_position }).await;
+    track_added(invocation, &player, Addition { track, action: "added a track to queue", queue_position }).await;
     Ok(())
 }
 
@@ -65,7 +65,7 @@ pub async fn play_next(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     let Some(track) = find_track(invocation, query, Link::parse(query)).await? else { return Ok(()) };
     player.enqueue_next(track.clone());
     let queue_position = shown_position(&player, 1);
-    track_added(invocation, &player, Addition { track, action: "added track to queue", queue_position }).await;
+    track_added(invocation, &player, Addition { track, action: "added a track to queue", queue_position }).await;
     Ok(())
 }
 
@@ -105,7 +105,7 @@ pub async fn playlist(invocation: &Invocation<'_>) -> anyhow::Result<()> {
         songs.shuffle(&mut rand::rng());
     }
     player.enqueue(songs.into_iter().map(Track::Library));
-    let action = if shuffled { "added playlist to queue, shuffled" } else { "added playlist to queue" };
+    let action = if shuffled { "added a playlist to queue, shuffled" } else { "added a playlist to queue" };
     let title = format!("{} {action}", invocation.user_name());
     invocation.responder.send(ui::playlist_added(title, &playlist, cover)).await;
     player.play_next(invocation.app).await;

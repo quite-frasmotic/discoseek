@@ -381,9 +381,9 @@ impl TrackCard {
         let info = self.track.info();
         let lines = [
             info.summary(),
-            self.progress.clone().unwrap_or_default(),
             self.queue_position.map(|position| format!("Position {position} in the queue")).unwrap_or_default(),
             self.normalisation.map(normalisation_line).unwrap_or_default().into(),
+            self.progress.clone().unwrap_or_default(),
         ];
         let description = lines.into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
         let download = CreateButton::new(self.track.download_id())
@@ -406,7 +406,7 @@ fn normalisation_line(normalisation: Normalisation) -> &'static str {
 pub fn album_added(user: &str, album: &Album, cover: PathBuf) -> Reply {
     let description =
         format!("{} - {}\n{} songs ({})", album.artist, album.name, album.song_count, duration(album.duration));
-    Reply::new(format!("{user} added album to queue")).description(description).thumbnail(cover)
+    Reply::new(format!("{user} added an album to queue")).description(description).thumbnail(cover)
 }
 
 pub fn playlist_added(title: String, playlist: &Playlist, cover: PathBuf) -> Reply {
@@ -420,7 +420,7 @@ pub fn discography_added(user: &str, artist: &str, albums: &[Album], cover: Path
         .map(|album| format!("{}\n{}", album.name, songs_and_duration(album.song_count, album.duration)))
         .collect();
     let heading = format!("{artist}\n{} albums\n\n", albums.len());
-    Reply::new(format!("{user} added discography to queue"))
+    Reply::new(format!("{user} added a discography to queue"))
         .description(numbered_list(&entries, &heading))
         .thumbnail(cover)
 }
