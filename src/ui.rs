@@ -67,6 +67,8 @@ pub struct Reply {
     blocks: Vec<Block>,
     /// In rows at the bottom
     buttons: Vec<CreateButton<'static>>,
+    /// Small text under everything else
+    footer: Option<String>,
 }
 
 impl Reply {
@@ -79,6 +81,7 @@ impl Reply {
             accent: ACCENT,
             blocks: Vec::new(),
             buttons: Vec::new(),
+            footer: None,
         }
     }
 
@@ -116,6 +119,12 @@ impl Reply {
         self
     }
 
+    /// Small text under everything else; none when empty
+    pub fn footer(mut self, footer: String) -> Self {
+        self.footer = Some(footer).filter(|footer| !footer.is_empty());
+        self
+    }
+
     pub fn block(mut self, block: Block) -> Self {
         self.blocks.push(block);
         self
@@ -140,7 +149,10 @@ impl Reply {
             .buttons
             .chunks(BUTTONS_PER_ROW)
             .map(|row| CreateContainerComponent::ActionRow(CreateActionRow::buttons(row.to_vec())));
-        let parts: Vec<_> = once(heading).chain(self.blocks.iter().map(Block::component)).chain(rows).collect();
+        let footer = self.footer.iter().flat_map(|footer| [Block::Separator, Block::Text(format!("-# {footer}"))]);
+        let blocks = self.blocks.iter().map(Block::component);
+        let parts: Vec<_> =
+            once(heading).chain(blocks).chain(rows).chain(footer.map(|block| block.component())).collect();
         vec![CreateComponent::Container(CreateContainer::new(parts).accent_colour(self.accent))]
     }
 
@@ -367,7 +379,6 @@ impl TrackCard {
         let lines = [
             info.summary(),
             self.progress.clone().unwrap_or_default(),
-            self.track.quality(),
             self.queue_position.map(|position| format!("Position {position} in the queue")).unwrap_or_default(),
             self.normalisation.map(normalisation_line).unwrap_or_default().into(),
         ];
@@ -376,7 +387,8 @@ impl TrackCard {
             .label("Download")
             .emoji(DOWNLOAD_EMOJI)
             .style(ButtonStyle::Secondary);
-        Reply::new(self.title.clone()).description(description).thumbnail(self.cover.clone()).button(download)
+        let reply = Reply::new(self.title.clone()).description(description).thumbnail(self.cover.clone());
+        reply.button(download).footer(self.track.quality())
     }
 }
 
