@@ -82,7 +82,7 @@ impl Player {
             Err(error) => {
                 tracing::error!("preparing the audio of {} failed: {error:#}", track.info().title);
                 self.state().playback = Playback::Idle;
-                self.notify("Error", Some(&format!("Could not play **{}**: {error}", track.info().title))).await;
+                self.notify("Error", Some(&format!("Could not play {}: {error}", track.info().heading()))).await;
                 return false;
             }
         };

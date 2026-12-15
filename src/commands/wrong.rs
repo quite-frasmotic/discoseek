@@ -35,7 +35,7 @@ pub async fn wrong(invocation: &Invocation<'_>) -> anyhow::Result<()> {
                 Addition { track: Track::Fetched(other), action: "found another version", queue_position: None };
             track_added(invocation, &player, addition).await;
         }
-        Ok(None) => invocation.responder.error(format!("No other version of **{}** was found.", song.query)).await,
+        Ok(None) => invocation.responder.error(format!("No other version of {} was found.", song.query)).await,
         Err(error) => {
             tracing::error!("finding another version of {:?} failed: {error}", song.query);
             invocation.responder.error(format!("sockseek failed: {error}")).await;

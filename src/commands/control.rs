@@ -69,9 +69,9 @@ pub async fn replay(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     let Some(track) = player.current().filter(|_| player.track_handle().is_some()) else {
         return invocation.refuse(NOTHING_PLAYING_MESSAGE).await;
     };
-    let title = track.info().title.clone();
+    let song = track.info().heading();
     player.play_instead(track);
-    invocation.responder.send(Reply::new(format!("{} restarted **{title}**", invocation.user_name()))).await;
+    invocation.responder.send(Reply::new(format!("{} restarted {song}", invocation.user_name()))).await;
     Ok(())
 }
 

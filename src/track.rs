@@ -82,13 +82,13 @@ impl Track {
 }
 
 impl TrackInfo {
-    /// "**Title** - *Artist*", then the album and the duration on a second line
+    /// "Artist - Title", then the album and the duration on a second line
     pub fn summary(&self) -> String {
         format!("{}\n{} ({})", self.heading(), self.album, duration(self.duration))
     }
 
     pub fn heading(&self) -> String {
-        format!("**{}** - *{}*", self.title, self.artist)
+        format!("{} - {}", self.artist, self.title)
     }
 }
 
