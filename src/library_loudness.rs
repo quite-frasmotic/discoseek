@@ -1,7 +1,7 @@
 //! Loudness measurements of library songs. A song is measured from a second Subsonic stream while it plays,
 //! and the measurement is saved, so each song is measured once.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,6 +18,8 @@ pub struct LibraryLoudness {
     path: PathBuf,
     /// Measurements by song id
     measured: Mutex<HashMap<String, Loudness>>,
+    /// Songs whose measurement failed since the bot started; they are not measured ahead again
+    failed: Mutex<HashSet<String>>,
     measuring: Inflight<Option<Loudness>>,
 }
 
@@ -26,7 +28,8 @@ impl LibraryLoudness {
     pub fn load() -> Self {
         let path = PathBuf::from(STORE_FILE);
         let saved = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        Self { path, measured: Mutex::new(saved.unwrap_or_default()), measuring: Inflight::new() }
+        let measured = Mutex::new(saved.unwrap_or_default());
+        Self { path, measured, failed: Mutex::default(), measuring: Inflight::new() }
     }
 
     pub fn get(&self, id: &str) -> Option<Loudness> {
@@ -35,6 +38,11 @@ impl LibraryLoudness {
 
     pub fn is_measuring(&self, id: &str) -> bool {
         self.measuring.is_running(id)
+    }
+
+    /// Whether the song is to be measured ahead: it is not measured, and its measurement has not failed
+    pub fn awaits_measuring(&self, id: &str) -> bool {
+        self.get(id).is_none() && !self.failed.lock().contains(id)
     }
 
     fn remember(&self, id: &str, loudness: Loudness) {
@@ -87,10 +95,20 @@ pub async fn measure(app: &Arc<App>, song: &LibrarySource) -> Option<Loudness> {
 
 async fn measure_now(app: &App, song: &LibrarySource) -> Option<Loudness> {
     let id = &song.id;
-    let url = song.stream_url().await;
-    let url = url.inspect_err(|error| tracing::warn!("streaming library song {id} to measure it failed: {error}"));
-    let measured = app.normalizer.measure(OsStr::new(&url.ok()?)).await;
-    let measured = measured.inspect_err(|error| tracing::warn!("measuring library song {id} failed: {error}")).ok()?;
-    app.library_loudness.remember(id, measured);
-    Some(measured)
+    match measure_stream(app, song).await {
+        Ok(measured) => {
+            app.library_loudness.remember(id, measured);
+            Some(measured)
+        }
+        Err(error) => {
+            tracing::warn!("measuring library song {id} failed: {error:#}");
+            app.library_loudness.failed.lock().insert(id.clone());
+            None
+        }
+    }
+}
+
+async fn measure_stream(app: &App, song: &LibrarySource) -> anyhow::Result<Loudness> {
+    let url = song.stream_url().await?;
+    app.normalizer.measure(OsStr::new(&url)).await
 }

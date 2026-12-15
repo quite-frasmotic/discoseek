@@ -1,6 +1,7 @@
 //! The player of each guild: its queue, the track it plays and its autoplay mode.
 
 mod collection;
+mod measuring;
 mod playback;
 mod state;
 mod voice_status;
@@ -64,6 +65,8 @@ struct PlayerState {
     history: VecDeque<Track>,
     /// Clears the queue when the bot does not come back after /stop
     clear_after_stop: Option<AbortHandle>,
+    /// Measures the queued library songs
+    measuring_queue: Option<AbortHandle>,
 }
 
 #[derive(Default)]

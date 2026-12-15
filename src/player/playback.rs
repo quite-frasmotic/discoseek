@@ -41,6 +41,7 @@ struct PreparedAudio {
 impl Player {
     /// Starts the next track of the queue, unless a track is playing (or paused)
     pub async fn play_next(self: &Arc<Self>, app: &Arc<App>) {
+        self.measure_queue(app);
         loop {
             match self.take_next() {
                 Next::Busy => return,
