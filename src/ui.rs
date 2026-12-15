@@ -21,8 +21,8 @@ use crate::track::{Track, duration};
 /// Every message is sent as @silent: it notifies nobody
 const SILENT: MessageFlags = MessageFlags::SUPPRESS_NOTIFICATIONS;
 
-const ACCENT: Colour = Colour::new(0x50C470);
-const ERROR_ACCENT: Colour = Colour::new(0xE5484D);
+const ACCENT: Colour = Colour::new(0xE60B63);
+const ERROR_ACCENT: Colour = Colour::new(0x7A0A0A);
 /// Discord allows 4000 characters of text in a message; some are kept for the heading
 const TEXT_LIMIT: usize = 3700;
 /// Lists leave room for the rest of their message
