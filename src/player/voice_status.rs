@@ -31,7 +31,10 @@ impl Player {
     }
 }
 
+/// Discord collapses repeated spaces, so a wider (en) space keeps the emoji apart from the text
+const EMOJI_SPACE: char = '\u{2002}';
+
 fn status_text(track: &Track) -> String {
     let info = track.info();
-    format!("🎶 {} - {}", info.title, info.artist).chars().take(STATUS_LIMIT).collect()
+    format!("🎶{EMOJI_SPACE}{}", info.heading()).chars().take(STATUS_LIMIT).collect()
 }
