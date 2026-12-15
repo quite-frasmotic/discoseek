@@ -11,6 +11,9 @@ use crate::player::{AutoplayMode, CollectionProgress};
 use crate::track::{Track, duration};
 use crate::ui::{self, Block, Reply, TrackCard};
 
+/// Characters of the /nowplaying progress bar
+const PROGRESS_BAR_WIDTH: usize = 20;
+
 const NOTHING_PLAYING_MESSAGE: &str = "No track is playing.";
 
 pub async fn pause(invocation: &Invocation<'_>) -> anyhow::Result<()> {
@@ -87,14 +90,24 @@ pub async fn now_playing(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// e.g. "▶ `1:23 [======>-------------] 4:05`"
 fn progress_line(state: &TrackState, total_seconds: u32) -> String {
     let symbol = if state.playing == PlayMode::Pause { "⏸" } else { "▶" };
-    let elapsed = duration(state.position.as_secs() as u32);
+    let elapsed_seconds = state.position.as_secs() as u32;
+    let elapsed = duration(elapsed_seconds);
     if total_seconds == 0 {
-        format!("{symbol} {elapsed}")
-    } else {
-        format!("{symbol} {elapsed} / {}", duration(total_seconds))
+        return format!("{symbol} `{elapsed}`");
     }
+    let bar = progress_bar(elapsed_seconds, total_seconds);
+    format!("{symbol} `{elapsed} {bar} {}`", duration(total_seconds))
+}
+
+fn progress_bar(elapsed_seconds: u32, total_seconds: u32) -> String {
+    let fraction = (f64::from(elapsed_seconds) / f64::from(total_seconds)).min(1.0);
+    let done = (fraction * PROGRESS_BAR_WIDTH as f64).round() as usize;
+    let rest = PROGRESS_BAR_WIDTH - done;
+    let head = if rest > 0 { ">" } else { "" };
+    format!("[{}{head}{}]", "=".repeat(done), "-".repeat(rest.saturating_sub(1)))
 }
 
 pub async fn download(invocation: &Invocation<'_>) -> anyhow::Result<()> {
@@ -185,4 +198,16 @@ pub async fn track_of_download_id(app: &App, guild: GuildId, id: &str) -> anyhow
     }
     let (Some(key), Some(fetcher)) = (id.strip_prefix("fetched:"), &app.fetcher) else { return Ok(None) };
     Ok(fetcher.song_by_key(key).await?.map(Track::Fetched))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draws_the_progress_bar() {
+        assert_eq!(progress_bar(0, 100), "[>-------------------]");
+        assert_eq!(progress_bar(50, 100), "[==========>---------]");
+        assert_eq!(progress_bar(120, 100), "[====================]");
+    }
 }
