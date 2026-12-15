@@ -67,8 +67,8 @@ pub struct Reply {
     blocks: Vec<Block>,
     /// In rows at the bottom
     buttons: Vec<CreateButton<'static>>,
-    /// Small text under everything else
-    footer: Option<String>,
+    /// Small text under everything else, with a button beside it
+    footer: Option<Block>,
 }
 
 impl Reply {
@@ -119,9 +119,13 @@ impl Reply {
         self
     }
 
-    /// Small text under everything else; none when empty
-    pub fn footer(mut self, footer: String) -> Self {
-        self.footer = Some(footer).filter(|footer| !footer.is_empty());
+    /// Small text under everything else, with the button on its right; without text, the button goes in the
+    /// bottom row instead
+    pub fn footer(mut self, text: String, button: CreateButton<'static>) -> Self {
+        if text.is_empty() {
+            return self.button(button);
+        }
+        self.footer = Some(Block::WithButton(format!("-# {text}"), button));
         self
     }
 
@@ -149,10 +153,9 @@ impl Reply {
             .buttons
             .chunks(BUTTONS_PER_ROW)
             .map(|row| CreateContainerComponent::ActionRow(CreateActionRow::buttons(row.to_vec())));
-        let footer = self.footer.iter().flat_map(|footer| [Block::Separator, Block::Text(format!("-# {footer}"))]);
         let blocks = self.blocks.iter().map(Block::component);
-        let parts: Vec<_> =
-            once(heading).chain(blocks).chain(rows).chain(footer.map(|block| block.component())).collect();
+        let footer = self.footer.iter().flat_map(|footer| [Block::Separator.component(), footer.component()]);
+        let parts: Vec<_> = once(heading).chain(blocks).chain(rows).chain(footer).collect();
         vec![CreateComponent::Container(CreateContainer::new(parts).accent_colour(self.accent))]
     }
 
@@ -388,7 +391,7 @@ impl TrackCard {
             .emoji(DOWNLOAD_EMOJI)
             .style(ButtonStyle::Secondary);
         let reply = Reply::new(self.title.clone()).description(description).thumbnail(self.cover.clone());
-        reply.button(download).footer(self.track.quality())
+        reply.footer(self.track.quality(), download)
     }
 }
 
