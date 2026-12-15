@@ -14,6 +14,7 @@ use super::deezer::{Deezer, DeezerTrack, words};
 use crate::track::{AudioFormat, TrackInfo};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const ARTWORK_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The tags and audio properties of a file
 #[derive(Default)]
@@ -198,7 +199,6 @@ pub fn cover_of(path: &Path) -> Option<PathBuf> {
 /// Finds the artwork of a song: embedded in its file, or else on Deezer.
 pub struct ArtworkFinder {
     pub deezer: Deezer,
-    pub timeout: Duration,
 }
 
 impl ArtworkFinder {
@@ -209,8 +209,8 @@ impl ArtworkFinder {
             return;
         }
         let lookup = self.online_cover(query, probe, &destination);
-        if tokio::time::timeout(self.timeout, lookup).await.is_err() {
-            tracing::info!("artwork lookup for {query:?} took longer than {:?}", self.timeout);
+        if tokio::time::timeout(ARTWORK_TIMEOUT, lookup).await.is_err() {
+            tracing::info!("artwork lookup for {query:?} took longer than {ARTWORK_TIMEOUT:?}");
         }
     }
 

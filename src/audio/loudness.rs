@@ -1,6 +1,6 @@
 //! Loudness normalisation like Apple's Sound Check: a song gets one fixed volume change that brings it to the
-//! target loudness (-18 LUFS by default, the ReplayGain reference), lowered to keep its peaks under the true peak limit.
-//! It is never compressed.
+//! target loudness (-18 LUFS, the ReplayGain reference), lowered to keep its peaks under -1 dBTP. It is never
+//! compressed.
 //!
 //! A song is measured once in the background (EBU R128): a fetched song after it is downloaded, a library song
 //! while it waits in the queue or plays. Until then, it plays with the volume change of its ReplayGain tags, or
@@ -18,6 +18,10 @@ use tokio::process::Command;
 use super::tags;
 use crate::config::LoudnessConfig;
 
+/// The ReplayGain reference loudness, so tagged and measured songs play equally loud
+const TARGET_LUFS: f64 = -18.0;
+/// The true peak limit of EBU R128 and AES streaming practice, which leaves lossy encoders headroom
+const TRUE_PEAK_LIMIT_DBTP: f64 = -1.0;
 const MEASURE_TIMEOUT: Duration = Duration::from_secs(180);
 const REPLAYGAIN_FILTER: &str = "volume=replaygain=track";
 /// The on-the-fly fallback only lowers what is louder than this much under the target, so loud songs end up
@@ -61,12 +65,12 @@ impl Normalizer {
 
     /// Whether songs are measured and normalised
     pub fn measures(&self) -> bool {
-        self.config.normalize
+        self.config.always_normalised
     }
 
     /// The measured loudness, or else the loudness the tags of `input` (a file or URL) give
     pub async fn known_or_tagged(&self, measured: Option<Loudness>, input: &OsStr) -> Option<Loudness> {
-        if measured.is_some() || !self.config.normalize {
+        if measured.is_some() || !self.config.always_normalised {
             return measured;
         }
         tags::read_loudness(input).await
@@ -74,25 +78,25 @@ impl Normalizer {
 
     /// The ffmpeg audio filter: a fixed volume change when the loudness is known, else the on-the-fly fallback
     pub fn filter(&self, loudness: Option<Loudness>) -> String {
-        if !self.config.normalize {
+        if !self.config.always_normalised {
             return REPLAYGAIN_FILTER.into();
         }
         match loudness {
-            Some(loudness) => format!("volume={:.2}dB", self.gain(loudness)),
-            None => self.fallback_filter(),
+            Some(loudness) => format!("volume={:.2}dB", Self::gain(loudness)),
+            None => Self::fallback_filter(),
         }
     }
 
     /// The change that brings the song to the target loudness, lowered to keep its peaks under the limit
-    fn gain(&self, loudness: Loudness) -> f64 {
-        let to_target = self.config.integrated - loudness.i;
-        let to_peak_limit = self.config.true_peak - loudness.tp;
+    fn gain(loudness: Loudness) -> f64 {
+        let to_target = TARGET_LUFS - loudness.i;
+        let to_peak_limit = TRUE_PEAK_LIMIT_DBTP - loudness.tp;
         to_target.min(to_peak_limit)
     }
 
     /// Slowly turns down whatever is louder than the target; never turns anything up
-    fn fallback_filter(&self) -> String {
-        let threshold = self.config.integrated - FALLBACK_THRESHOLD_UNDER_TARGET_DB;
+    fn fallback_filter() -> String {
+        let threshold = TARGET_LUFS - FALLBACK_THRESHOLD_UNDER_TARGET_DB;
         format!("acompressor=detection=rms:threshold={threshold:.1}dB:ratio=20:attack=500:release=2000:knee=4")
     }
 
@@ -128,22 +132,22 @@ mod tests {
     use super::*;
 
     fn normalizer() -> Normalizer {
-        Normalizer::new(LoudnessConfig { normalize: true, integrated: -16.0, true_peak: -1.5 })
+        Normalizer::new(LoudnessConfig { always_normalised: true })
     }
 
     #[test]
     fn loud_songs_are_lowered_to_the_target() {
-        assert_eq!(normalizer().filter(Some(Loudness { i: -9.5, tp: 0.2 })), "volume=-6.50dB");
+        assert_eq!(normalizer().filter(Some(Loudness { i: -9.5, tp: 0.2 })), "volume=-8.50dB");
     }
 
     #[test]
     fn quiet_songs_are_raised_only_up_to_the_peak_limit() {
-        assert_eq!(normalizer().filter(Some(Loudness { i: -24.0, tp: -4.0 })), "volume=2.50dB");
+        assert_eq!(normalizer().filter(Some(Loudness { i: -24.0, tp: -4.0 })), "volume=3.00dB");
     }
 
     #[test]
     fn unknown_loudness_is_only_turned_down() {
-        assert!(normalizer().filter(None).starts_with("acompressor=detection=rms:threshold=-18.0dB"));
+        assert!(normalizer().filter(None).starts_with("acompressor=detection=rms:threshold=-20.0dB"));
     }
 
     #[test]

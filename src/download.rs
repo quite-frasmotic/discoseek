@@ -1,6 +1,6 @@
 //! Sends a track's audio file, for the "Download" button and the /download command.
 //!
-//! Up to the upload limit (`DOWNLOAD_MAX_MB`, or the server's limit when that is lower) the file is posted in
+//! Up to the upload limit (`DISCORD_UPLOAD_LIMIT_MB`, or the server's limit when that is lower) the file is posted in
 //! a new message. Larger files are uploaded to the server's file host (set in /settings) and the link is
 //! posted.
 
@@ -95,7 +95,7 @@ async fn send_file(app: &App, responder: &Responder<'_>, info: &TrackInfo, path:
     let extension = path.extension().map(|extension| format!(".{}", extension.to_string_lossy())).unwrap_or_default();
     let name = file_name(info, &extension);
     let size = path.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-    if size <= destination.upload_limit.min(app.config.download.max_bytes) {
+    if size <= destination.upload_limit.min(app.config.download.upload_limit) {
         return match tokio::fs::read(path).await {
             Ok(bytes) => {
                 responder.follow_up_with(info.heading(), Some(CreateAttachment::bytes(bytes, name)), false).await

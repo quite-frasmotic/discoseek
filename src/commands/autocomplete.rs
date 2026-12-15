@@ -11,14 +11,14 @@ use crate::app::App;
 use crate::subsonic::{SearchCounts, Subsonic};
 use crate::track::LibrarySong;
 
+const SUGGESTION_COUNT: usize = 5;
+
 pub async fn autocomplete(app: &Arc<App>, ctx: &Context, interaction: &CommandInteraction) {
     let Some(option) = interaction.data.autocomplete() else { return };
     let library = interaction.guild_id.and_then(|guild| app.library(guild));
     let choices = match (interaction.data.name.as_str(), &library) {
-        ("play" | "next", Some(library)) => {
-            track_choices(library, app.config.discord.suggestion_count, option.value).await
-        }
-        ("disco", Some(library)) => artist_choices(library, app.config.discord.suggestion_count, option.value).await,
+        ("play" | "next", Some(library)) => track_choices(library, option.value).await,
+        ("disco", Some(library)) => artist_choices(library, option.value).await,
         ("playlist", Some(library)) => playlist_choices(library, option.value).await,
         _ => Ok(Vec::new()),
     };
@@ -38,9 +38,9 @@ type Choices = crate::subsonic::Result<Vec<AutocompleteChoice<'static>>>;
 const MAX_CHOICES: usize = 25;
 
 /// Albums when the text asks for one, otherwise songs (random ones while the text is empty)
-async fn track_choices(library: &Subsonic, count: usize, current: &str) -> Choices {
+async fn track_choices(library: &Subsonic, current: &str) -> Choices {
     if let Some(terms) = album_search_terms(current) {
-        let found = library.search(&terms, SearchCounts { albums: count, ..Default::default() }).await?;
+        let found = library.search(&terms, SearchCounts { albums: SUGGESTION_COUNT, ..Default::default() }).await?;
         return Ok(found
             .albums
             .iter()
@@ -53,15 +53,15 @@ async fn track_choices(library: &Subsonic, count: usize, current: &str) -> Choic
             .collect());
     }
     let songs = if current.is_empty() {
-        library.random_songs(count).await?
+        library.random_songs(SUGGESTION_COUNT).await?
     } else {
-        library.search(current, SearchCounts { songs: count, ..Default::default() }).await?.songs
+        library.search(current, SearchCounts { songs: SUGGESTION_COUNT, ..Default::default() }).await?.songs
     };
     Ok(songs.iter().map(song_choice).collect())
 }
 
-async fn artist_choices(library: &Subsonic, count: usize, current: &str) -> Choices {
-    let found = library.search(current, SearchCounts { artists: count, ..Default::default() }).await?;
+async fn artist_choices(library: &Subsonic, current: &str) -> Choices {
+    let found = library.search(current, SearchCounts { artists: SUGGESTION_COUNT, ..Default::default() }).await?;
     Ok(found.artists.into_iter().map(|artist| choice(artist.name.clone(), artist.name)).collect())
 }
 

@@ -31,7 +31,7 @@ impl EventHandler for Handler {
             FullEvent::Ready { data_about_bot, .. } => {
                 tracing::info!("logged in as {} in {} guilds", data_about_bot.user.name, data_about_bot.guilds.len());
                 tracing::info!("invite link: {}", invite_link(data_about_bot.application.id));
-                self.register_commands(&app, ctx).await;
+                self.register_commands(ctx).await;
                 self.start_presence(ctx);
             }
             FullEvent::InteractionCreate { interaction, .. } => handle_interaction(&app, ctx, interaction).await,
@@ -49,18 +49,13 @@ impl Handler {
         }
     }
 
-    /// Registers the commands once per start: globally, and in the test guild where they update immediately
-    async fn register_commands(&self, app: &App, ctx: &Context) {
+    /// Registers the commands globally, once per start
+    async fn register_commands(&self, ctx: &Context) {
         if self.commands_registered.swap(true, Ordering::Relaxed) {
             return;
         }
-        let definitions = commands::definitions();
-        if let Err(error) = Command::set_global_commands(&ctx.http, &definitions).await {
+        if let Err(error) = Command::set_global_commands(&ctx.http, &commands::definitions()).await {
             tracing::error!("registering the commands failed: {error}");
-        }
-        let Some(test_guild) = app.config.discord.test_guild else { return };
-        if let Err(error) = test_guild.set_commands(&ctx.http, &definitions).await {
-            tracing::error!("registering the commands in the test guild failed: {error}");
         }
     }
 }

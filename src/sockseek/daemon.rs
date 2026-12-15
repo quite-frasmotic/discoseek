@@ -2,7 +2,7 @@
 //! 4.0.0-beta.9; the API is not stable yet).
 //!
 //! The daemon does the searching and downloading. The bot submits an "extract" job (a search string, or a
-//! Spotify/YouTube link) or a "song" job (a song Deezer identified), polls the workflow, and reads each
+//! YouTube link) or a "song" job (a song Deezer identified), polls the workflow, and reads each
 //! finished file from a directory shared between the two containers (the API does not serve file content).
 
 use std::collections::HashSet;
@@ -25,6 +25,7 @@ use super::{Origin, Result, SockseekError};
 use crate::config::SockseekConfig;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const ERROR_TEXT_LIMIT: usize = 300;
 const RESULT_BUFFER: usize = 8;
 /// Jobs listed per request
@@ -39,7 +40,6 @@ const LENGTH_TOLERANCE: u32 = 5;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InputKind {
     Search,
-    Spotify,
     YouTube,
 }
 
@@ -88,9 +88,8 @@ pub struct Daemon {
     http: Client,
     url: String,
     api_key: Option<String>,
-    output_dir: String,
-    output_mount: String,
-    poll_interval: Duration,
+    remote_dir: String,
+    local_dir: String,
     fast_search: bool,
 }
 
@@ -100,9 +99,8 @@ impl Daemon {
             http,
             url: config.url.clone(),
             api_key: config.api_key.clone(),
-            output_dir: config.output_dir.clone(),
-            output_mount: config.output_mount.clone(),
-            poll_interval: config.poll_interval,
+            remote_dir: config.remote_dir.clone(),
+            local_dir: config.local_dir.clone(),
             fast_search: config.fast_search,
         }
     }
@@ -111,7 +109,7 @@ impl Daemon {
     /// receiver is dropped; its directory is deleted once the receiver is dropped, so the files can be moved
     /// away first.
     pub async fn start(self: &std::sync::Arc<Self>, job: Job, watchers: Watchers) -> Result<Downloads> {
-        let job_dir = format!("{}/{}", self.output_dir, &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let job_dir = format!("{}/{}", self.remote_dir, &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let workflow_id = self.submit(&job, &job_dir).await?;
         let (sender, receiver) = mpsc::channel(RESULT_BUFFER);
         let poll = Poll {
@@ -222,11 +220,11 @@ impl Daemon {
     /// Maps a path reported by the daemon to the shared directory as mounted in this container
     fn to_local(&self, daemon_path: &str) -> Result<PathBuf> {
         let path = daemon_path.replace('\\', "/");
-        let relative = path.strip_prefix(&self.output_dir).filter(|rest| rest.is_empty() || rest.starts_with('/'));
-        relative.map(|rest| PathBuf::from(format!("{}{rest}", self.output_mount))).ok_or_else(|| {
+        let relative = path.strip_prefix(&self.remote_dir).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+        relative.map(|rest| PathBuf::from(format!("{}{rest}", self.local_dir))).ok_or_else(|| {
             SockseekError::new(format!(
-                "the daemon wrote {daemon_path}, outside SOCKSEEK_OUTPUT_DIR ({})",
-                self.output_dir
+                "the daemon wrote {daemon_path}, outside SOCKSEEK_REMOTE_DIR ({})",
+                self.remote_dir
             ))
         })
     }
@@ -252,8 +250,8 @@ impl Daemon {
         let path = self.to_local(daemon_path)?;
         if !path.is_file() {
             return Err(SockseekError::new(format!(
-                "{} is not visible to the bot; check that the daemon's SOCKSEEK_OUTPUT_DIR is mounted at \
-                 SOCKSEEK_OUTPUT_MOUNT",
+                "{} is not visible to the bot; check that the daemon's SOCKSEEK_REMOTE_DIR is mounted at \
+                 SOCKSEEK_LOCAL_DIR",
                 path.display()
             )));
         }
@@ -346,7 +344,7 @@ impl Poll {
                 tracing::info!("workflow {} timed out", self.workflow_id);
                 return Ok(());
             }
-            tokio::time::sleep(self.daemon.poll_interval).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
     }
 
@@ -442,7 +440,6 @@ fn draft(job: &Job) -> Value {
     }
     let input_type = match job.kind {
         InputKind::Search => "String",
-        InputKind::Spotify => "Spotify",
         InputKind::YouTube => "YouTube",
     };
     json!({
@@ -542,9 +539,8 @@ mod tests {
             http: Client::new(),
             url: String::new(),
             api_key: None,
-            output_dir: String::new(),
-            output_mount: String::new(),
-            poll_interval: Duration::ZERO,
+            remote_dir: String::new(),
+            local_dir: String::new(),
             fast_search: true,
         };
         let job = Job {

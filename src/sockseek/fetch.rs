@@ -28,6 +28,8 @@ pub struct CollectionSong {
 
 pub type SongStream = mpsc::Receiver<Result<CollectionSong>>;
 
+const CACHE_DIR: &str = "data/cache";
+
 type DownloadTask = SharedTask<Result<Option<PathBuf>>>;
 
 pub struct Fetcher {
@@ -62,8 +64,6 @@ pub(super) struct FetchSettings {
     pub song_timeout: Duration,
     pub playlist_max_songs: usize,
     pub playlist_idle_timeout: Duration,
-    pub read_spotify_links: bool,
-    pub spotify_concurrency: usize,
 }
 
 impl Fetcher {
@@ -75,15 +75,10 @@ impl Fetcher {
                 song_timeout: config.song_timeout,
                 playlist_max_songs: config.playlist_max_songs,
                 playlist_idle_timeout: config.playlist_idle_timeout,
-                read_spotify_links: config.read_spotify_links,
-                spotify_concurrency: config.spotify_concurrency,
             },
-            cache: SongCache::new(&config.cache_dir, config.cache_max_bytes),
-            deezer: Deezer { http: http.clone(), api: config.deezer_api.clone() },
-            artwork: ArtworkFinder {
-                deezer: Deezer { http: http.clone(), api: config.deezer_api.clone() },
-                timeout: config.artwork_timeout,
-            },
+            cache: SongCache::new(CACHE_DIR, config.cache_max_bytes),
+            deezer: Deezer { http: http.clone() },
+            artwork: ArtworkFinder { deezer: Deezer { http: http.clone() } },
             http,
             normalizer,
             downloads: Inflight::new(),
@@ -176,11 +171,10 @@ impl Fetcher {
     async fn searchable(&self, query: &str, link: Option<LinkKind>) -> Result<(String, InputKind)> {
         match link {
             None => Ok((clean_query(query), InputKind::Search)),
-            Some(LinkKind::Spotify) if self.settings.read_spotify_links => {
+            Some(LinkKind::Spotify) => {
                 let first = spotify::search_strings(&self.http, query, 1).await?.remove(0);
                 Ok((clean_query(&first), InputKind::Search))
             }
-            Some(LinkKind::Spotify) => Ok((query.trim().into(), InputKind::Spotify)),
             Some(LinkKind::YouTube) => Ok((query.trim().into(), InputKind::YouTube)),
         }
     }

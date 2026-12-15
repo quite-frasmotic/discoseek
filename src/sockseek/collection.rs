@@ -15,6 +15,8 @@ use super::{FetchedSong, Fetcher, LinkKind, Result, spotify};
 
 const ONE_HOUR: Duration = Duration::from_secs(3600);
 const SONG_BUFFER: usize = 4;
+/// Spotify tracks searched at once
+const SPOTIFY_CONCURRENCY: usize = 3;
 
 type SongSender = mpsc::Sender<Result<CollectionSong>>;
 
@@ -24,11 +26,10 @@ impl Fetcher {
         let (sender, receiver) = mpsc::channel(SONG_BUFFER);
         let (fetcher, link) = (self.clone(), link.trim().to_owned());
         tokio::spawn(async move {
-            if kind == LinkKind::Spotify && fetcher.settings.read_spotify_links {
+            if kind == LinkKind::Spotify {
                 fetcher.send_spotify_songs(&link, &sender).await;
             } else {
-                let input_kind = if kind == LinkKind::Spotify { InputKind::Spotify } else { InputKind::YouTube };
-                let job = fetcher.collection_job(link.clone(), input_kind, SearchMode::Song);
+                let job = fetcher.collection_job(link.clone(), InputKind::YouTube, SearchMode::Song);
                 fetcher.send_downloads(job, &link, &sender).await;
             }
         });
@@ -109,7 +110,7 @@ impl Fetcher {
         };
         let mut songs = futures::stream::iter(queries.into_iter().zip(1..))
             .map(|(query, position)| self.settled_song(query, position))
-            .buffer_unordered(self.settings.spotify_concurrency);
+            .buffer_unordered(SPOTIFY_CONCURRENCY);
         let (mut sent, mut first_error) = (0, None);
         loop {
             let next = tokio::select! {

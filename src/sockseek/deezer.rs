@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::Deserialize;
 
+const API: &str = "https://api.deezer.com";
 const RESULTS: &str = "10";
 
 static BRACKETED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\(\[][^\)\]]*[\)\]]").unwrap());
@@ -15,7 +16,6 @@ static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").unwrap());
 #[derive(Clone)]
 pub struct Deezer {
     pub http: reqwest::Client,
-    pub api: String,
 }
 
 /// A song as Deezer knows it
@@ -29,7 +29,7 @@ pub struct KnownSong {
 
 impl Deezer {
     pub async fn search(&self, query: &str) -> anyhow::Result<Vec<DeezerTrack>> {
-        let request = self.http.get(format!("{}/search", self.api)).query(&[("q", query), ("limit", RESULTS)]);
+        let request = self.http.get(format!("{API}/search")).query(&[("q", query), ("limit", RESULTS)]);
         let found: DeezerSearch = request.send().await?.error_for_status()?.json().await?;
         Ok(found.data)
     }

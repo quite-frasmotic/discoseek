@@ -5,8 +5,6 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::Context;
-use serenity::all::GuildId;
-
 pub struct Config {
     pub discord: DiscordConfig,
     pub sockseek: Option<SockseekConfig>,
@@ -16,8 +14,6 @@ pub struct Config {
 
 pub struct DiscordConfig {
     pub token: String,
-    pub test_guild: Option<GuildId>,
-    pub suggestion_count: usize,
 }
 
 /// The sockseek daemon (Soulseek, then YouTube) and the cache of the songs it fetched.
@@ -25,31 +21,28 @@ pub struct SockseekConfig {
     pub url: String,
     /// Sent as X-API-Key; not needed when the daemon runs with --no-auth
     pub api_key: Option<String>,
-    pub output_dir: String,
-    pub output_mount: String,
-    pub poll_interval: Duration,
+    /// The download folder as the daemon sees it
+    pub remote_dir: String,
+    /// The download folder as the bot sees it
+    pub local_dir: String,
     pub fast_search: bool,
     pub stream: bool,
-    pub cache_dir: String,
     pub cache_max_bytes: u64,
     pub song_timeout: Duration,
     pub playlist_max_songs: usize,
     pub playlist_idle_timeout: Duration,
-    pub artwork_timeout: Duration,
-    pub deezer_api: String,
-    pub read_spotify_links: bool,
-    pub spotify_concurrency: usize,
 }
 
 #[derive(Clone, Copy)]
 pub struct LoudnessConfig {
-    pub normalize: bool,
-    pub integrated: f64,
-    pub true_peak: f64,
+    /// Whether every song is measured and brought to the target loudness, instead of only applying
+    /// ReplayGain tags
+    pub always_normalised: bool,
 }
 
 pub struct DownloadConfig {
-    pub max_bytes: u64,
+    /// Larger downloads go to the server's file host
+    pub upload_limit: u64,
 }
 
 impl Config {
@@ -66,11 +59,7 @@ impl Config {
 
 impl DiscordConfig {
     fn from_env() -> anyhow::Result<Self> {
-        Ok(Self {
-            token: required("DISCORD_BOT_TOKEN")?,
-            test_guild: optional::<u64>("DISCORD_TEST_GUILD")?.map(GuildId::new),
-            suggestion_count: number("BOT_SEARCH_SUGGESTION_COUNT", 5)?,
-        })
+        Ok(Self { token: required("DISCORD_BOT_TOKEN")? })
     }
 }
 
@@ -84,37 +73,27 @@ impl SockseekConfig {
         Ok(Some(Self {
             url,
             api_key: optional("SOCKSEEK_API_KEY")?,
-            output_dir: text("SOCKSEEK_OUTPUT_DIR", "/data/discoseek").trim_end_matches('/').into(),
-            output_mount: text("SOCKSEEK_OUTPUT_MOUNT", "/sockseek").trim_end_matches('/').into(),
-            poll_interval: seconds("SOCKSEEK_POLL_S", 0.5)?,
+            remote_dir: base_url("SOCKSEEK_REMOTE_DIR", "/data/discoseek")?,
+            local_dir: base_url("SOCKSEEK_LOCAL_DIR", "/sockseek")?,
             fast_search: flag("SOCKSEEK_FAST_SEARCH", true),
             stream: flag("SOCKSEEK_STREAM", false),
-            cache_dir: text("SOCKSEEK_CACHE_DIR", "data/cache/songs"),
             cache_max_bytes: megabytes("SOCKSEEK_CACHE_MAX_MB", 500.0)?,
             song_timeout: seconds("SOCKSEEK_SONG_TIMEOUT_S", 150.0)?,
             playlist_max_songs: number("PLAYLIST_MAX_SONGS", 100)?,
             playlist_idle_timeout: seconds("PLAYLIST_IDLE_TIMEOUT_S", 300.0)?,
-            artwork_timeout: seconds("ARTWORK_TIMEOUT_S", 3.0)?,
-            deezer_api: base_url("DEEZER_API", "https://api.deezer.com")?,
-            read_spotify_links: flag("SPOTIFY_API", true),
-            spotify_concurrency: number::<usize>("SPOTIFY_API_CONCURRENCY", 3)?.max(1),
         }))
     }
 }
 
 impl LoudnessConfig {
     fn from_env() -> anyhow::Result<Self> {
-        Ok(Self {
-            normalize: flag("NORMALIZE_AUDIO", true),
-            integrated: number("LOUDNORM_I", -18.0)?,
-            true_peak: number("LOUDNORM_TP", -1.0)?,
-        })
+        Ok(Self { always_normalised: flag("ALWAYS_NORMALISED", true) })
     }
 }
 
 impl DownloadConfig {
     fn from_env() -> anyhow::Result<Self> {
-        Ok(Self { max_bytes: megabytes("DOWNLOAD_MAX_MB", 20.0)? })
+        Ok(Self { upload_limit: megabytes("DISCORD_UPLOAD_LIMIT_MB", 20.0)? })
     }
 }
 

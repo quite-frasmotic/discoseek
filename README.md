@@ -4,8 +4,9 @@ A self-hosted Discord music bot. It plays from a Subsonic library (such as Navid
 to Soulseek and YouTube through a [sockseek](https://github.com/fiso64/sockseek) daemon.
 
 - Full library playback, falls back to Soulseek or YouTube when a song isn't found there
-- Spotify and YouTube links, including playlists and albums
-- Proper loudness normalisation: one fixed volume per song, measured ahead of time
+- Spotify and YouTube links, including playlists and albums (up to 100 songs from Spotify)
+- Proper loudness normalisation: one fixed volume per song, measured ahead of time, to -18 LUFS
+  (the ReplayGain reference)
 - Downloads from Discord, with large files sent to Litterbox or a self-hosted Zipline instance
 - Autoplay of random or similar songs when the queue ends
 - Per-server settings in `/settings`, with secrets encrypted at rest
@@ -55,35 +56,24 @@ Read from the environment or `data.env`.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `DISCORD_BOT_TOKEN` | | Required |
-| `DISCORD_TEST_GUILD` | | Server that also gets the commands registered instantly |
-| `BOT_SEARCH_SUGGESTION_COUNT` | `5` | Autocomplete suggestions |
-| `ENCRYPTION_KEY` | generated | 64 hex characters (`openssl rand -hex 32`); otherwise stored in `data/secret.key` |
-| `RUST_LOG` | `info,…` | Log filter |
+| `DISCORD_UPLOAD_LIMIT_MB` | `20` | Larger downloads go to the file host |
+| `ENCRYPTION_KEY` | generated | 64 hex characters, e.g. from `openssl rand -hex 32` |
 | `SOCKSEEK_URL` | | Sockseek daemon; enables Soulseek, YouTube and Spotify |
 | `SOCKSEEK_API_KEY` | | Daemon API key |
-| `SOCKSEEK_OUTPUT_DIR` | `/data/discoseek` | Download folder as the daemon sees it |
-| `SOCKSEEK_OUTPUT_MOUNT` | `/sockseek` | Download folder as the bot sees it |
+| `SOCKSEEK_REMOTE_DIR` | `/data/discoseek` | Download folder as the daemon sees it |
+| `SOCKSEEK_LOCAL_DIR` | `/sockseek` | Download folder as the bot sees it |
 | `SOCKSEEK_FAST_SEARCH` | `1` | Take the first good result instead of waiting for all |
 | `SOCKSEEK_STREAM` | `0` | Experimental: play songs while they download |
-| `SOCKSEEK_POLL_S` | `0.5` | Download status poll interval |
 | `SOCKSEEK_SONG_TIMEOUT_S` | `150` | Time limit for one song |
-| `SOCKSEEK_CACHE_DIR` | `data/cache/songs` | Song cache |
 | `SOCKSEEK_CACHE_MAX_MB` | `500` | Song cache size |
-| `PLAYLIST_MAX_SONGS` | `100` | Most songs taken from one playlist or album link |
+| `PLAYLIST_MAX_SONGS` | `100` | Limit of songs taken from one playlist or album link |
 | `PLAYLIST_IDLE_TIMEOUT_S` | `300` | Give up on a playlist after this long without a new song |
-| `ARTWORK_TIMEOUT_S` | `3` | Time limit for finding cover art |
-| `DEEZER_API` | `https://api.deezer.com` | Used to match searches and find covers |
-| `SPOTIFY_API` | `1` | `1` reads Spotify links without an account (max 100 songs); `0` passes them to sockseek |
-| `SPOTIFY_API_CONCURRENCY` | `3` | Spotify songs searched in parallel |
-| `NORMALIZE_AUDIO` | `1` | `0` uses ReplayGain tags only |
-| `LOUDNORM_I` | `-18` | Target loudness (LUFS); `-18` matches typical ReplayGain tags |
-| `LOUDNORM_TP` | `-1` | True peak limit (dBTP); quiet songs are only raised this far |
-| `DOWNLOAD_MAX_MB` | `20` | Larger downloads go to the file host |
+| `ALWAYS_NORMALISED` | `1` | `0` uses ReplayGain tags only |
 
 ## Data
 
-Stored in `data/` (`/data` in the container): queues and settings, the encryption key, library loudness
-measurements, and the song cache.
+Stored in `data/` (`/data` in the container): queues and settings, the encryption key (`secret.key`), library
+loudness measurements, and the song cache (`cache/`).
 
 ## Building
 
