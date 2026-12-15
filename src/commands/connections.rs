@@ -22,21 +22,18 @@ const FILE_HOST_ID: &str = "settings:file_host";
 pub const FORM_PREFIX: &str = "settings-form:";
 const KEEP_SECRET: &str = "Leave empty to keep the current one. Shown while you type.";
 const HOSTS: [(&str, &str); 3] =
-    [("zipline", "Zipline (your own instance)"), ("litterbox", "Litterbox (no account needed)"), ("none", "None")];
+    [("zipline", "Zipline (self-hosted instance)"), ("litterbox", "Litterbox (no account needed)"), ("none", "None")];
 
 /// The rows of the settings message about the connections, each with its "Edit" button
 pub fn blocks(settings: &GuildSettings) -> [Block; 2] {
     let library = settings.library.as_ref().map_or_else(
         || "Not set: songs are only found on Soulseek and YouTube".to_owned(),
-        |library| format!("{} (as {})", library.server, library.user),
+        |library| format!("{}@{}", library.user, library.server),
     );
     let host = settings.file_host.as_ref().map_or_else(|| "Not set".to_owned(), FileHost::describe);
     let edit = |id: &'static str| CreateButton::new(id).label("Edit").style(ButtonStyle::Secondary);
     [
-        Block::WithButton(
-            format!("**Music library**\n{library}\n-# The Subsonic server songs are played from"),
-            edit(LIBRARY_ID),
-        ),
+        Block::WithButton(format!("**Subsonic server**\n{library}"), edit(LIBRARY_ID)),
         Block::WithButton(
             format!("**File host**\n{host}\n-# Where downloads too large for Discord are uploaded"),
             edit(FILE_HOST_ID),

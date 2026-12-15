@@ -52,7 +52,7 @@ impl Setting {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::VoiceStatus => "Track in voice channel status",
+            Self::VoiceStatus => "Set voice channel status",
             Self::ShufflePlaylists => "Shuffle playlists",
         }
     }
@@ -60,9 +60,7 @@ impl Setting {
     pub fn description(self) -> &'static str {
         match self {
             Self::VoiceStatus => "Shows the playing track as the status of the voice channel",
-            Self::ShufflePlaylists => {
-                "Playlists are added to the queue in random order, unless /playlist says otherwise"
-            }
+            Self::ShufflePlaylists => "Playlists are shuffled when added to the queue (you can override per playlist)",
         }
     }
 

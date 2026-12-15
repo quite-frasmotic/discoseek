@@ -21,9 +21,9 @@ const BLACKLIST_ID: &str = "settings:jammer_blacklist";
 const MAX_BLACKLISTED: u8 = 25;
 /// Each mode, its menu value and how the menu shows it
 const AUTOPLAY_MODES: [(AutoplayMode, &str, &str); 3] = [
-    (AutoplayMode::None, "None", "Off: stop when the queue ends"),
+    (AutoplayMode::None, "None", "Off"),
     (AutoplayMode::Random, "Random", "Random songs from the library"),
-    (AutoplayMode::Similar, "Similar", "Songs similar to the last one"),
+    (AutoplayMode::Similar, "Similar", "Similar songs from the library"),
 ];
 
 pub async fn show(invocation: &Invocation<'_>) -> anyhow::Result<()> {
@@ -102,15 +102,18 @@ pub async fn save_form(app: &Arc<App>, responder: &Responder<'_>, modal: &ModalI
 }
 
 fn settings_reply(settings: &GuildSettings) -> Reply {
-    let reply = Reply::new("Settings").description("-# Changes apply right away").ephemeral();
+    let reply = Reply::new("Settings").description("-# Changes apply immediately").ephemeral();
     let toggles = Setting::ALL.into_iter().map(|setting| toggle_block(setting, settings));
     let playback = group("Playback").into_iter().chain(toggles).chain([
-        Block::Text(named("Default autoplay", "What plays when the queue runs out, each time the bot joins")),
+        Block::Text(named(
+            "Default autoplay",
+            "What to do when the queue runs out (override per session with /autoplay)",
+        )),
         Block::Menu(autoplay_menu(settings.default_autoplay)),
     ]);
     let connections = group("Connections").into_iter().chain(connections::blocks(settings));
     let jammer = group("Jammer").into_iter().chain([
-        Block::Text(named("Can't be jammed", "Users /jammer leaves alone")),
+        Block::Text(named("Blacklist", "Users immune to /jammer")),
         Block::Menu(blacklist_menu(&settings.jammer_blacklist)),
     ]);
     playback.chain(connections).chain(jammer).fold(reply, Reply::block)
@@ -128,7 +131,7 @@ fn named(name: &str, hint: &str) -> String {
 
 fn toggle_block(setting: Setting, settings: &GuildSettings) -> Block {
     let (label, style) =
-        if setting.is_on(settings) { ("On ✓", ButtonStyle::Success) } else { ("Off", ButtonStyle::Secondary) };
+        if setting.is_on(settings) { ("On", ButtonStyle::Success) } else { ("Off", ButtonStyle::Secondary) };
     let button = CreateButton::new(format!("{ID_PREFIX}{}", setting.id())).label(label).style(style);
     Block::WithButton(named(setting.label(), setting.description()), button)
 }
