@@ -1,9 +1,11 @@
 //! Playback: the next track starts when the current one ends, and autoplay adds one when the queue runs out.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use rand::seq::IndexedRandom;
 use serenity::all::GuildId;
 use songbird::events::{Event, EventContext, EventHandler, TrackEvent};
 use songbird::input::Input;
@@ -21,6 +23,8 @@ use crate::track::{LibrarySong, Track};
 const STREAM_STALL: Duration = Duration::from_secs(20);
 /// How long to wait before reading a download again that could not be read on
 const RESTART_DELAY: Duration = Duration::from_secs(1);
+/// Similar songs asked for, of which autoplay picks one that was not played recently
+const SIMILAR_CANDIDATES: usize = 20;
 
 enum Next {
     /// A track plays, or is being prepared
@@ -137,7 +141,9 @@ impl Player {
             return false;
         };
         let similar = match previous {
-            Some(Track::Library(song)) if mode == AutoplayMode::Similar => similar_song(&library, &song.id).await,
+            Some(Track::Library(song)) if mode == AutoplayMode::Similar => {
+                similar_song(&library, &song.id, &self.recently_played_ids()).await
+            }
             _ => None,
         };
         let song = match similar {
@@ -153,13 +159,17 @@ impl Player {
     }
 }
 
-/// A song similar to the library song; `None` when the server knows none (it has no similarity data for it)
-async fn similar_song(library: &Subsonic, id: &str) -> Option<LibrarySong> {
-    let songs = library.similar_songs(id, 1).await;
+/// A random one of the songs most similar to the library song, leaving out the recently played ones; `None`
+/// when the server knows none that was not played recently
+async fn similar_song(library: &Subsonic, id: &str, recently_played: &HashSet<String>) -> Option<LibrarySong> {
+    let songs = library.similar_songs(id, SIMILAR_CANDIDATES).await;
     let songs = songs.inspect_err(|error| tracing::warn!("finding a similar song for autoplay failed: {error}"));
-    let song = songs.ok()?.into_iter().next();
+    let fresh: Vec<LibrarySong> = songs.ok()?.into_iter().filter(|song| !recently_played.contains(&song.id)).collect();
+    let song = fresh.choose(&mut rand::rng()).cloned();
     if song.is_none() {
-        tracing::info!("the server knows no song similar to {id}; autoplay picks a random song");
+        tracing::info!(
+            "the server knows no song similar to {id} that was not played recently; autoplay picks a random song"
+        );
     }
     song
 }

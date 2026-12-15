@@ -135,6 +135,16 @@ impl Player {
         self.state().history.iter().cloned().collect()
     }
 
+    /// The ids of the recently played library songs
+    fn recently_played_ids(&self) -> HashSet<String> {
+        let state = self.state();
+        let library_ids = state.history.iter().filter_map(|track| match track {
+            Track::Library(song) => Some(song.id.clone()),
+            Track::Fetched(_) => None,
+        });
+        library_ids.collect()
+    }
+
     fn remember_played(&self, track: &Track) {
         let mut state = self.state();
         state.history.retain(|played| played.download_id() != track.download_id());
