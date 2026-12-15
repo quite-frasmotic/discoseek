@@ -53,7 +53,8 @@ pub async fn play(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     }
     let Some(track) = find_track(invocation, query, link).await? else { return Ok(()) };
     player.enqueue([track.clone()]);
-    track_added(invocation, &player, track, "added track to queue").await;
+    let queue_position = shown_position(&player, player.queue_len());
+    track_added(invocation, &player, Addition { track, action: "added track to queue", queue_position }).await;
     Ok(())
 }
 
@@ -63,8 +64,15 @@ pub async fn play_next(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     let query = invocation.text_option("query");
     let Some(track) = find_track(invocation, query, Link::parse(query)).await? else { return Ok(()) };
     player.enqueue_next(track.clone());
-    track_added(invocation, &player, track, "added track to queue").await;
+    let queue_position = shown_position(&player, 1);
+    track_added(invocation, &player, Addition { track, action: "added track to queue", queue_position }).await;
     Ok(())
+}
+
+/// The queue position of an added track; `None` for a track that starts at once, as nothing plays
+fn shown_position(player: &Player, position: usize) -> Option<usize> {
+    let starts_now = position == 1 && player.current().is_none();
+    (!starts_now).then_some(position)
 }
 
 pub async fn discography(invocation: &Invocation<'_>) -> anyhow::Result<()> {
@@ -188,15 +196,23 @@ async fn start_collection(
     Ok(())
 }
 
-/// Tells that a track was queued (`action` says how), and starts it when nothing plays
-pub async fn track_added(invocation: &Invocation<'_>, player: &Arc<Player>, track: Track, action: &str) {
+/// A track that was queued: how, and where in the queue when it does not start at once
+pub struct Addition<'a> {
+    pub track: Track,
+    pub action: &'a str,
+    pub queue_position: Option<usize>,
+}
+
+/// Tells that a track was queued, and starts it when nothing plays
+pub async fn track_added(invocation: &Invocation<'_>, player: &Arc<Player>, addition: Addition<'_>) {
     let (app, guild) = (invocation.app, invocation.guild);
+    let Addition { track, action, queue_position } = addition;
     let source = library_source(app, guild, &track);
     if let Some(source) = &source {
         library_loudness::start_measuring(app, source);
     }
-    let card =
-        TrackCard { title: format!("{} {action}", invocation.user_name()), ..track_card(app, guild, track).await };
+    let title = format!("{} {action}", invocation.user_name());
+    let card = TrackCard { title, queue_position, ..track_card(app, guild, track).await };
     invocation.responder.send(card.reply()).await;
     if card.normalisation == Some(Normalisation::Measuring) || is_downloading(&card.track) {
         let editor = AnswerEditor::new(invocation.ctx.http.clone(), invocation.command.token.to_string());
@@ -212,6 +228,7 @@ pub async fn track_card(app: &App, guild: GuildId, track: Track) -> TrackCard {
         title: String::new(),
         cover: cover_of(app.library(guild).as_ref(), &track).await,
         progress: None,
+        queue_position: None,
         normalisation: app.normalisation_of(&track),
         track,
     }
@@ -240,7 +257,8 @@ async fn update_as_known(editor: AnswerEditor, update: CardUpdate) {
 }
 
 async fn refreshed(app: &App, guild: GuildId, card: &TrackCard) -> TrackCard {
-    TrackCard { title: card.title.clone(), ..track_card(app, guild, card.track.clone()).await }
+    let fresh = track_card(app, guild, card.track.clone()).await;
+    TrackCard { title: card.title.clone(), queue_position: card.queue_position, ..fresh }
 }
 
 fn is_downloading(track: &Track) -> bool {

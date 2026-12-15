@@ -180,6 +180,10 @@ impl Player {
         self.state().queue.iter().cloned().collect()
     }
 
+    pub fn queue_len(&self) -> usize {
+        self.state().queue.len()
+    }
+
     pub fn current(&self) -> Option<Track> {
         match &self.state().playback {
             Playback::Idle => None,

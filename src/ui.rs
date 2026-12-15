@@ -356,6 +356,8 @@ pub struct TrackCard {
     pub cover: PathBuf,
     /// Where playback is, for the playing track
     pub progress: Option<String>,
+    /// Where an added track is in the queue
+    pub queue_position: Option<usize>,
     pub normalisation: Option<Normalisation>,
 }
 
@@ -366,6 +368,7 @@ impl TrackCard {
             info.summary(),
             self.progress.clone().unwrap_or_default(),
             self.track.quality(),
+            self.queue_position.map(|position| format!("Position {position} in the queue")).unwrap_or_default(),
             self.normalisation.map(normalisation_line).unwrap_or_default().into(),
         ];
         let description = lines.into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");

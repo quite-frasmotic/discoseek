@@ -3,7 +3,7 @@
 use tokio::sync::watch;
 
 use super::Invocation;
-use super::play::{SOCKSEEK_DISABLED_MESSAGE, track_added};
+use super::play::{Addition, SOCKSEEK_DISABLED_MESSAGE, track_added};
 use super::status::with_status;
 use crate::track::Track;
 
@@ -31,7 +31,9 @@ pub async fn wrong(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     match with_status(&invocation.responder, &title, updates, fetcher.other_version(&song, &status)).await {
         Ok(Some(other)) => {
             player.play_instead(Track::Fetched(other.clone()));
-            track_added(invocation, &player, Track::Fetched(other), "found another version").await;
+            let addition =
+                Addition { track: Track::Fetched(other), action: "found another version", queue_position: None };
+            track_added(invocation, &player, addition).await;
         }
         Ok(None) => invocation.responder.error(format!("No other version of **{}** was found.", song.query)).await,
         Err(error) => {
