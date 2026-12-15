@@ -1,7 +1,7 @@
 # Discoseek
 
-A self-hosted Discord music bot. It plays from a Subsonic library (such as Navidrome) and falls back
-to Soulseek and YouTube through a [sockseek](https://github.com/fiso64/sockseek) daemon.
+A self-hosted Discord music bot. It plays from a Subsonic library (such as Navidrome) and falls
+back to Soulseek and YouTube through a [sockseek](https://github.com/fiso64/sockseek) daemon.
 
 - Full library playback, falls back to Soulseek or YouTube when a song isn't found there
 - Spotify and YouTube links, including playlists and albums (up to 100 songs from Spotify)
@@ -15,7 +15,7 @@ to Soulseek and YouTube through a [sockseek](https://github.com/fiso64/sockseek)
 
 | Command | Description |
 |---------|-------------|
-| `/play <query>` | Queue a song, an album (add "album" to the query) or a Spotify/YouTube link |
+| `/play <query>` | Queue a song, an album ("album" in the query) or a Spotify/YouTube link |
 | `/next <query>` | Queue a song to play next |
 | `/playlist <name> [shuffle]` | Queue a library playlist |
 | `/disco <artist>` | Queue an artist's discography from the library |
@@ -32,8 +32,9 @@ to Soulseek and YouTube through a [sockseek](https://github.com/fiso64/sockseek)
 
 ## Setup
 
-1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy
-   its bot token. Optionally enable **Server Members Intent**.
+1. Create an application in the
+   [Discord Developer Portal](https://discord.com/developers/applications) and copy its bot token.
+   Optionally enable **Server Members Intent**.
 2. Copy `compose.yaml` and `data.env.example` into a folder and rename the latter to `.env`.
 3. Set `DISCORD_BOT_TOKEN` and `DOCKER_DATA_DIR` in `.env`.
 4. Run `docker compose up -d` and open the invite link from the logs.
@@ -43,11 +44,11 @@ The bot needs a library, sockseek, or both.
 
 ### Sockseek (optional)
 
-Uncomment the `sockseek` service in `compose.yaml` and set `SLSK_USER`, `SLSK_PASS`, `PUID`, `PGID` and
-`SOCKSEEK_URL="http://sockseek:5030"` in `.env`. Requires sockseek 4.0.0-beta.9 or later.
+Uncomment the `sockseek` service in `compose.yaml` and set `SLSK_USER`, `SLSK_PASS`, `PUID`, `PGID`
+and `SOCKSEEK_URL="http://sockseek:5030"` in `.env`. Requires sockseek 4.0.0-beta.9 or later.
 
-The example service runs with `--no-auth`. Don't expose port 5030 outside the Compose network, or remove
-`--no-auth` and set `SOCKSEEK_API_KEY` to a key from `sockseek auth keys create discoseek`.
+The example service runs with `--no-auth`. Don't expose port 5030 outside the Compose network, or
+remove `--no-auth` and set `SOCKSEEK_API_KEY` to a key from `sockseek auth keys create discoseek`.
 
 ## Configuration
 
@@ -72,8 +73,8 @@ Read from the environment or `data.env`.
 
 ## Data
 
-Stored in `data/` (`/data` in the container): queues and settings, the encryption key (`secret.key`), library
-loudness measurements, and the song cache (`cache/`).
+Stored in `data/` (`/data` in the container): queues and settings, the encryption key
+(`secret.key`), library loudness measurements, and the song cache (`cache/`).
 
 ## Building
 
@@ -87,5 +88,5 @@ cp data.env.example data.env
 
 ## License
 
-[GPL-3.0](LICENSE). Originally a fork of [Discodrome](https://github.com/7eventy7/discodrome), which itself is a fork of
-[Submeister](https://github.com/Gimzie/submeister).
+[GPL-3.0](LICENSE). Originally a fork of [Discodrome](https://github.com/7eventy7/discodrome),
+which itself is a fork of [Submeister](https://github.com/Gimzie/submeister).
