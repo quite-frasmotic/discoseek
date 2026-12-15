@@ -1,14 +1,14 @@
 # Discoseek
 
-A self-hosted Discord music bot. It plays from a Subsonic library (Navidrome, Gonic, Airsonic, …) and falls back
+A self-hosted Discord music bot. It plays from a Subsonic library (such as Navidrome) and falls back
 to Soulseek and YouTube through a [sockseek](https://github.com/fiso64/sockseek) daemon.
 
-- Library first, Soulseek/YouTube when a song isn't in it
+- Full library playback, falls back to Soulseek or YouTube when a song isn't found there
 - Spotify and YouTube links, including playlists and albums
-- Even loudness like Apple's Sound Check: one fixed volume change per song, measured ahead of time
-- Downloads from Discord, with large files sent to Litterbox or Zipline
+- Proper loudness normalisation: one fixed volume per song, measured ahead of time
+- Downloads from Discord, with large files sent to Litterbox or a self-hosted Zipline instance
 - Autoplay of random or similar songs when the queue ends
-- Per-server settings in `/settings`, with secrets stored encrypted
+- Per-server settings in `/settings`, with secrets encrypted at rest
 
 ## Commands
 
@@ -76,14 +76,14 @@ Read from the environment or `data.env`.
 | `SPOTIFY_API` | `1` | `1` reads Spotify links without an account (max 100 songs); `0` passes them to sockseek |
 | `SPOTIFY_API_CONCURRENCY` | `3` | Spotify songs searched in parallel |
 | `NORMALIZE_AUDIO` | `1` | `0` uses ReplayGain tags only |
-| `LOUDNORM_I` | `-16` | Target loudness (LUFS); `-16` matches Apple's Sound Check |
+| `LOUDNORM_I` | `-16` | Target loudness (LUFS); `-16` is a sensible reference loudness (used by Apple Music among others) |
 | `LOUDNORM_TP` | `-1` | True peak limit (dBTP); quiet songs are only raised this far |
 | `DOWNLOAD_MAX_MB` | `20` | Larger downloads go to the file host |
 
 ## Data
 
 Stored in `data/` (`/data` in the container): queues and settings, the encryption key, library loudness
-measurements and the song cache.
+measurements, and the song cache.
 
 ## Building
 
@@ -97,5 +97,5 @@ cp data.env.example data.env
 
 ## License
 
-[GPL-3.0](LICENSE). Originally a fork of [Discodrome](https://github.com/7eventy7/discodrome), itself a fork of
+[GPL-3.0](LICENSE). Originally a fork of [Discodrome](https://github.com/7eventy7/discodrome), which itself is a fork of
 [Submeister](https://github.com/Gimzie/submeister).
