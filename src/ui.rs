@@ -402,7 +402,7 @@ fn normalisation_line(normalisation: Normalisation) -> &'static str {
 
 pub fn album_added(user: &str, album: &Album, cover: PathBuf) -> Reply {
     let description =
-        format!("**{}** - *{}*\n{} songs ({})", album.name, album.artist, album.song_count, duration(album.duration));
+        format!("{} - {}\n{} songs ({})", album.artist, album.name, album.song_count, duration(album.duration));
     Reply::new(format!("{user} added album to queue")).description(description).thumbnail(cover)
 }
 
@@ -414,9 +414,9 @@ pub fn playlist_added(title: String, playlist: &Playlist, cover: PathBuf) -> Rep
 pub fn discography_added(user: &str, artist: &str, albums: &[Album], cover: PathBuf) -> Reply {
     let entries: Vec<String> = albums
         .iter()
-        .map(|album| format!("**{}**\n{}", album.name, songs_and_duration(album.song_count, album.duration)))
+        .map(|album| format!("{}\n{}", album.name, songs_and_duration(album.song_count, album.duration)))
         .collect();
-    let heading = format!("**{artist}**\n{} albums\n\n", albums.len());
+    let heading = format!("{artist}\n{} albums\n\n", albums.len());
     Reply::new(format!("{user} added discography to queue"))
         .description(numbered_list(&entries, &heading))
         .thumbnail(cover)
