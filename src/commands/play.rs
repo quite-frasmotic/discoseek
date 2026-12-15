@@ -130,7 +130,8 @@ async fn find_track(invocation: &Invocation<'_>, query: &str, link: Option<Link>
     Ok(fetch_external(invocation, query, None).await)
 }
 
-/// A search string or link fetched through sockseek (Soulseek, then YouTube)
+/// A search string or link fetched through sockseek (Soulseek, then YouTube); a song that will wait in the
+/// queue may take longer
 async fn fetch_external(invocation: &Invocation<'_>, query: &str, link: Option<LinkKind>) -> Option<Track> {
     let Some(fetcher) = &invocation.app.fetcher else {
         invocation.responder.error(SOCKSEEK_DISABLED_MESSAGE).await;
@@ -138,7 +139,15 @@ async fn fetch_external(invocation: &Invocation<'_>, query: &str, link: Option<L
     };
     let (status, updates) = watch::channel(Default::default());
     let title = format!("Looking for {query}");
-    match with_status(&invocation.responder, &title, updates, fetcher.fetch_song(query, link, &status)).await {
+    let queued = invocation.player().current().is_some();
+    let fetching = async {
+        if queued {
+            fetcher.fetch_queued_song(query, link, &status).await
+        } else {
+            fetcher.fetch_song(query, link, &status).await
+        }
+    };
+    match with_status(&invocation.responder, &title, updates, fetching).await {
         Ok(Some(song)) => Some(Track::Fetched(song)),
         Ok(None) => {
             invocation.responder.error(format!("Nothing found on Soulseek or YouTube for **{query}**.")).await;

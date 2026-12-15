@@ -136,7 +136,7 @@ impl Fetcher {
 
     /// A song that is completely downloaded, so it holds its place in the concurrency limit until then
     async fn settled_song(self: &Arc<Self>, query: String, position: u32) -> Result<Option<CollectionSong>> {
-        let song = self.fetch_song(&query, None, &unwatched()).await?;
+        let song = self.fetch_queued_song(&query, None, &unwatched()).await?;
         let Some(song) = song else { return Ok(None) };
         Ok(song.settled().await.then_some(CollectionSong { song, album_position: Some(position) }))
     }

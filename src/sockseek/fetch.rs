@@ -56,7 +56,13 @@ struct SongRequest {
     key: String,
     query: String,
     kind: InputKind,
+    waiter: Waiter,
+}
+
+/// Who follows a download, and how long it may take
+struct Waiter {
     status: StatusSender,
+    timeout: Duration,
 }
 
 pub(super) struct FetchSettings {
@@ -95,13 +101,34 @@ impl Fetcher {
         link: Option<LinkKind>,
         status: &StatusSender,
     ) -> Result<Option<Arc<FetchedSong>>> {
+        let waiter = Waiter { status: status.clone(), timeout: self.settings.song_timeout };
+        self.fetch(query, link, waiter).await
+    }
+
+    /// Like `fetch_song`, for a song that plays later in the queue: its download may take twice as long
+    pub async fn fetch_queued_song(
+        self: &Arc<Self>,
+        query: &str,
+        link: Option<LinkKind>,
+        status: &StatusSender,
+    ) -> Result<Option<Arc<FetchedSong>>> {
+        let waiter = Waiter { status: status.clone(), timeout: self.settings.song_timeout * 2 };
+        self.fetch(query, link, waiter).await
+    }
+
+    async fn fetch(
+        self: &Arc<Self>,
+        query: &str,
+        link: Option<LinkKind>,
+        waiter: Waiter,
+    ) -> Result<Option<Arc<FetchedSong>>> {
         let (query, kind) = self.searchable(query, link).await?;
         if query.is_empty() {
             return Ok(None);
         }
         let key = SongCache::key_of(&query);
         let Some(path) = self.cache.lookup(&key) else {
-            return self.downloaded_song(SongRequest { key, query, kind, status: status.clone() }).await;
+            return self.downloaded_song(SongRequest { key, query, kind, waiter }).await;
         };
         SongCache::mark_used(&path);
         let probe = Probe::read(&path).await;
@@ -127,7 +154,7 @@ impl Fetcher {
             key: song.key.clone(),
             query: song.query.clone(),
             kind: InputKind::Search,
-            status: status.clone(),
+            waiter: Waiter { status: status.clone(), timeout: self.settings.song_timeout },
         };
         self.downloaded_song(request).await
     }
@@ -154,7 +181,7 @@ impl Fetcher {
         if let Some(path) = song.file().filter(|path| path.exists()) {
             return Ok(Some(path));
         }
-        let Some(refetched) = self.fetch_song(&song.query, None, &unwatched()).await? else {
+        let Some(refetched) = self.fetch_queued_song(&song.query, None, &unwatched()).await? else {
             return Ok(None);
         };
         refetched.settled().await;
@@ -183,7 +210,7 @@ impl Fetcher {
     async fn downloaded_song(self: &Arc<Self>, request: SongRequest) -> Result<Option<Arc<FetchedSong>>> {
         let (stream_to, mut stream) = mpsc::channel(1);
         let stream_to = self.settings.stream.then_some(stream_to);
-        let (key, query, status) = (request.key.clone(), request.query.clone(), request.status.clone());
+        let (key, query, status) = (request.key.clone(), request.query.clone(), request.waiter.status.clone());
         let (task, started) = self.downloads.join_or_start(&key, || {
             let fetcher = self.clone();
             async move { fetcher.download(request, stream_to).await }
@@ -303,7 +330,7 @@ impl Fetcher {
             tracing::info!("nothing found for {:?}", request.query);
             return Ok(None);
         };
-        request.status.send_replace(FetchStatus::Storing);
+        request.waiter.status.send_replace(FetchStatus::Storing);
         let probe = Probe::read(&download.path).await;
         Ok(Some(self.ingest(&request.key, &request.query, &download, &probe).await?))
     }
@@ -335,12 +362,12 @@ impl Fetcher {
             kind: request.kind,
             mode: SearchMode::Song,
             max_tracks: 1,
-            timeout: self.settings.song_timeout,
-            idle_timeout: self.settings.song_timeout,
+            timeout: request.waiter.timeout,
+            idle_timeout: request.waiter.timeout,
             banned_users: self.cache.read_meta(&request.key).rejected_users,
             song,
         };
-        let watchers = Watchers { stream_to, status: Some(request.status.clone()) };
+        let watchers = Watchers { stream_to, status: Some(request.waiter.status.clone()) };
         let mut downloads = self.daemon.start(job, watchers).await?;
         let download = downloads.recv().await.transpose()?;
         Ok(download.map(|download| Found { download, job: downloads }))

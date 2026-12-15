@@ -64,7 +64,7 @@ Read from the environment or `data.env`.
 | `SOCKSEEK_LOCAL_DIR` | `/sockseek` | Download folder as the bot sees it |
 | `SOCKSEEK_FAST_SEARCH` | `1` | Take the first good result instead of waiting for all |
 | `SOCKSEEK_STREAM` | `0` | Experimental: play songs while they download |
-| `SOCKSEEK_SONG_TIMEOUT_S` | `150` | Time limit for one song |
+| `SOCKSEEK_SONG_TIMEOUT_S` | `60` | Time limit for one song, doubled when it waits in the queue |
 | `SOCKSEEK_CACHE_MAX_MB` | `500` | Song cache size |
 | `PLAYLIST_MAX_SONGS` | `100` | Limit of songs taken from one playlist or album link |
 | `PLAYLIST_IDLE_TIMEOUT_S` | `300` | Give up on a playlist after this long without a new song |

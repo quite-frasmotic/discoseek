@@ -28,6 +28,7 @@ pub struct SockseekConfig {
     pub fast_search: bool,
     pub stream: bool,
     pub cache_max_bytes: u64,
+    /// For a song that plays at once; a song that waits in the queue gets twice as long
     pub song_timeout: Duration,
     pub playlist_max_songs: usize,
     pub playlist_idle_timeout: Duration,
@@ -78,7 +79,7 @@ impl SockseekConfig {
             fast_search: flag("SOCKSEEK_FAST_SEARCH", true),
             stream: flag("SOCKSEEK_STREAM", false),
             cache_max_bytes: megabytes("SOCKSEEK_CACHE_MAX_MB", 500.0)?,
-            song_timeout: seconds("SOCKSEEK_SONG_TIMEOUT_S", 150.0)?,
+            song_timeout: seconds("SOCKSEEK_SONG_TIMEOUT_S", 60.0)?,
             playlist_max_songs: number("PLAYLIST_MAX_SONGS", 100)?,
             playlist_idle_timeout: seconds("PLAYLIST_IDLE_TIMEOUT_S", 300.0)?,
         }))
