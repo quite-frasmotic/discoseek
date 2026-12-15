@@ -376,9 +376,9 @@ impl TrackCard {
 
 fn normalisation_line(normalisation: Normalisation) -> &'static str {
     match normalisation {
-        Normalisation::Measuring => "🔊 Normalising the loudness on the fly while it is measured...",
+        Normalisation::Measuring => "🔊 Measuring the loudness...",
         Normalisation::Full => "🔊 Fully normalised",
-        Normalisation::OnTheFly => "🔊 The loudness could not be measured: normalised on the fly",
+        Normalisation::Unmeasured => "🔊 The loudness could not be measured: normalised from its tags, if any",
     }
 }
 

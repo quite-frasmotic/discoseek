@@ -1,5 +1,6 @@
 //! Playback: the next track starts when the current one ends, and autoplay adds one when the queue runs out.
 
+use std::ffi::OsStr;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -199,9 +200,10 @@ async fn prepare_audio(app: &App, guild: GuildId, track: &Track) -> anyhow::Resu
         Track::Library(song) => {
             let library = app.library(guild).ok_or_else(|| anyhow::anyhow!("this server has no music library"))?;
             let url = library.stream_url(&song.id).await?;
-            let loudness = app.library_loudness.get(&song.id);
-            measured = loudness.is_some();
-            (Decoder::url(&url, 0, app.normalizer.file_filter(loudness)), false)
+            let measured_loudness = app.library_loudness.get(&song.id);
+            measured = measured_loudness.is_some();
+            let loudness = app.normalizer.known_or_tagged(measured_loudness, OsStr::new(&url)).await;
+            (Decoder::url(&url, 0, app.normalizer.filter(loudness)), false)
         }
         Track::Fetched(song) => fetched_song_decoder(app, song).await?,
     };
@@ -216,14 +218,16 @@ async fn prepare_audio(app: &App, guild: GuildId, track: &Track) -> anyhow::Resu
 /// The cached file of a fetched song, or its download in progress
 async fn fetched_song_decoder(app: &App, song: &FetchedSong) -> anyhow::Result<(Decoder, bool)> {
     if let Some(growing) = song.growing_file() {
-        return Ok((Decoder::growing_file(&growing, 0, STREAM_STALL, app.normalizer.stream_filter()), true));
+        let filter = app.normalizer.filter(app.normalizer.known_or_tagged(None, growing.as_os_str()).await);
+        return Ok((Decoder::growing_file(&growing, 0, STREAM_STALL, filter), true));
     }
     if song.file().is_none() {
         song.settled().await;
     }
     let file = song.file().filter(|file| file.exists());
     let file = file.ok_or_else(|| anyhow::anyhow!("the song is no longer in the cache"))?;
-    Ok((Decoder::file(&file, 0, app.normalizer.file_filter(song.loudness())), false))
+    let loudness = app.normalizer.known_or_tagged(song.loudness(), file.as_os_str()).await;
+    Ok((Decoder::file(&file, 0, app.normalizer.filter(loudness)), false))
 }
 
 /// A song that started before it was downloaded or measured continues from its file, with its measured
@@ -236,12 +240,14 @@ async fn continue_from_finished_file(app: Arc<App>, song: Arc<FetchedSong>, swap
     if !settled {
         return;
     }
-    let loudness = song.loudness();
-    let (Some(file), Some(position)) = (song.file(), swap.position()) else { return };
-    if !from_growing_file && loudness.is_none() {
+    let measured = song.loudness();
+    let Some(file) = song.file() else { return };
+    if !from_growing_file && measured.is_none() {
         return;
     }
-    continue_with(&swap, &Decoder::file(&file, position, app.normalizer.file_filter(loudness)), position);
+    let filter = app.normalizer.filter(app.normalizer.known_or_tagged(measured, file.as_os_str()).await);
+    let Some(position) = swap.position() else { return };
+    continue_with(&swap, &Decoder::file(&file, position, filter), position);
 }
 
 /// Restarts reading the download from where playback is whenever reading it fails (ffmpeg can read the end of
@@ -254,27 +260,26 @@ async fn follow_download(app: &App, song: &FetchedSong, swap: &SwapHandle) -> bo
             downloaded = &mut settled => return downloaded,
             () = swap.source_ended() => {
                 tokio::time::sleep(RESTART_DELAY).await;
-                restart_growing_file(app, song, swap);
+                restart_growing_file(app, song, swap).await;
             }
         }
     }
 }
 
-fn restart_growing_file(app: &App, song: &FetchedSong, swap: &SwapHandle) {
-    let (Some(file), Some(position)) = (song.growing_file(), swap.position()) else { return };
+async fn restart_growing_file(app: &App, song: &FetchedSong, swap: &SwapHandle) {
+    let Some(file) = song.growing_file() else { return };
+    let filter = app.normalizer.filter(app.normalizer.known_or_tagged(None, file.as_os_str()).await);
+    let Some(position) = swap.position() else { return };
     tracing::debug!("reading the download of {} again from {position} bytes", song.query);
-    let filter = app.normalizer.stream_filter();
     continue_with(swap, &Decoder::growing_file(&file, position, STREAM_STALL, filter), position);
 }
 
-/// A library song that started normalised on the fly is measured, then continues fully normalised
+/// A library song that started unmeasured is measured, then continues fully normalised
 async fn continue_fully_normalised(app: Arc<App>, song: LibrarySource, swap: SwapHandle) {
     let Some(loudness) = library_loudness::measure(&app, &song).await else { return };
     let Some(position) = swap.position() else { return };
     match song.stream_url().await {
-        Ok(url) => {
-            continue_with(&swap, &Decoder::url(&url, position, app.normalizer.file_filter(Some(loudness))), position)
-        }
+        Ok(url) => continue_with(&swap, &Decoder::url(&url, position, app.normalizer.filter(Some(loudness))), position),
         Err(error) => tracing::warn!("streaming library song {} again failed: {error}", song.id),
     }
 }

@@ -1,10 +1,10 @@
-//! Loudness normalisation (EBU R128 loudnorm).
+//! Loudness normalisation like Apple's Sound Check: a song gets one fixed volume change that brings it to the
+//! target loudness (-16 LUFS by default, as Sound Check), lowered to keep its peaks under the true peak limit.
+//! It is never compressed.
 //!
-//! A song is measured once in the background: a fetched song after it is downloaded, a library song from a
-//! second stream while it plays. Until then it is normalised on the fly (single pass), then playback continues
-//! from the same position with one fixed volume change, like ReplayGain and Sound Check: the measured song
-//! reaches the target loudness unless that would push its peaks over the true peak limit, and it is never
-//! compressed.
+//! A song is measured once in the background (EBU R128): a fetched song after it is downloaded, a library song
+//! while it waits in the queue or plays. Until then, it plays with the volume change of its ReplayGain tags, or
+//! without tags on the fly, only kept from being too loud; once measured, it continues from the same position.
 
 use std::ffi::OsStr;
 use std::process::Stdio;
@@ -15,41 +15,38 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
+use super::tags;
 use crate::config::LoudnessConfig;
 
 const MEASURE_TIMEOUT: Duration = Duration::from_secs(180);
 const REPLAYGAIN_FILTER: &str = "volume=replaygain=track";
+/// The on-the-fly fallback only lowers what is louder than this much under the target, so loud songs end up
+/// a little under it and quieter ones are left as they are
+const FALLBACK_THRESHOLD_UNDER_TARGET_DB: f64 = 2.0;
+/// EBU R128 gates out everything quieter, so a song measured at this loudness is silent
+const SILENCE_LUFS: f64 = -70.0;
 
-static JSON_BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^{}]*\}").unwrap());
+static SUMMARY_VALUE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s+(I|Peak):\s+(-?(?:inf|[\d.]+))").unwrap());
 
-/// The first loudnorm pass over a file
+/// A song's loudness: measured, or read from its tags
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Loudness {
+    /// Integrated loudness, in LUFS
     pub i: f64,
+    /// True peak, in dBTP
     pub tp: f64,
-    pub lra: f64,
-    pub thresh: f64,
-    pub offset: f64,
-}
-
-#[derive(Deserialize)]
-struct LoudnormReport {
-    input_i: String,
-    input_tp: String,
-    input_lra: String,
-    input_thresh: String,
-    target_offset: String,
 }
 
 /// How a song's loudness is normalised
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Normalisation {
-    /// On the fly, until the song is measured
+    /// From its tags or on the fly, until the song is measured
     Measuring,
     /// With the song's measurement
     Full,
-    /// On the fly, as the song could not be measured
-    OnTheFly,
+    /// From its tags or on the fly, as the song could not be measured
+    Unmeasured,
 }
 
 #[derive(Clone, Copy)]
@@ -62,76 +59,68 @@ impl Normalizer {
         Self { config }
     }
 
-    /// Whether files are measured for two-pass normalisation
+    /// Whether songs are measured and normalised
     pub fn measures(&self) -> bool {
         self.config.normalize
     }
 
-    /// The ffmpeg audio filter for a stream that cannot be measured beforehand (single pass)
-    pub fn stream_filter(&self) -> String {
-        if self.config.normalize { format!("loudnorm={}", self.target()) } else { REPLAYGAIN_FILTER.into() }
+    /// The measured loudness, or else the loudness the tags of `input` (a file or URL) give
+    pub async fn known_or_tagged(&self, measured: Option<Loudness>, input: &OsStr) -> Option<Loudness> {
+        if measured.is_some() || !self.config.normalize {
+            return measured;
+        }
+        tags::read_loudness(input).await
     }
 
-    /// The ffmpeg audio filter for a file; a fixed volume change when its measurement is known
-    pub fn file_filter(&self, measured: Option<Loudness>) -> String {
-        match measured.filter(|_| self.config.normalize) {
-            None => self.stream_filter(),
-            Some(measured) => format!("volume={:.2}dB", self.gain(measured)),
+    /// The ffmpeg audio filter: a fixed volume change when the loudness is known, else the on-the-fly fallback
+    pub fn filter(&self, loudness: Option<Loudness>) -> String {
+        if !self.config.normalize {
+            return REPLAYGAIN_FILTER.into();
+        }
+        match loudness {
+            Some(loudness) => format!("volume={:.2}dB", self.gain(loudness)),
+            None => self.fallback_filter(),
         }
     }
 
     /// The change that brings the song to the target loudness, lowered to keep its peaks under the limit
-    fn gain(&self, measured: Loudness) -> f64 {
-        let to_target = self.config.integrated - measured.i;
-        let to_peak_limit = self.config.true_peak - measured.tp;
+    fn gain(&self, loudness: Loudness) -> f64 {
+        let to_target = self.config.integrated - loudness.i;
+        let to_peak_limit = self.config.true_peak - loudness.tp;
         to_target.min(to_peak_limit)
+    }
+
+    /// Slowly turns down whatever is louder than the target; never turns anything up
+    fn fallback_filter(&self) -> String {
+        let threshold = self.config.integrated - FALLBACK_THRESHOLD_UNDER_TARGET_DB;
+        format!("acompressor=detection=rms:threshold={threshold:.1}dB:ratio=20:attack=500:release=2000:knee=4")
     }
 
     /// Measures a file or URL; an error when that failed or the song is silent
     pub async fn measure(&self, input: &OsStr) -> anyhow::Result<Loudness> {
-        let measured = self.loudnorm_report(input).await?;
-        anyhow::ensure!(measured.is_finite(), "the song is silent");
-        Ok(measured)
-    }
-
-    async fn loudnorm_report(&self, input: &OsStr) -> anyhow::Result<Loudness> {
         let measurement = Command::new("ffmpeg")
             .args(["-hide_banner", "-nostats", "-nostdin", "-i"])
             .arg(input)
-            .args(["-vn", "-af", &format!("loudnorm={}:print_format=json", self.target()), "-f", "null", "-"])
+            .args(["-vn", "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .kill_on_drop(true)
             .output();
         let output = tokio::time::timeout(MEASURE_TIMEOUT, measurement).await??;
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let report = JSON_BLOCK.find_iter(&stderr).last().ok_or_else(|| anyhow::anyhow!("no loudnorm report"))?;
-        Loudness::try_from(serde_json::from_str::<LoudnormReport>(report.as_str())?)
-    }
-
-    fn target(&self) -> String {
-        format!("I={}:TP={}:LRA={}", self.config.integrated, self.config.true_peak, self.config.range)
+        let measured = parse_summary(&String::from_utf8_lossy(&output.stderr))?;
+        anyhow::ensure!(measured.i > SILENCE_LUFS && measured.tp.is_finite(), "the song is silent");
+        Ok(measured)
     }
 }
 
-impl Loudness {
-    fn is_finite(&self) -> bool {
-        [self.i, self.tp, self.lra, self.thresh, self.offset].iter().all(|value| value.is_finite())
-    }
-}
-
-impl TryFrom<LoudnormReport> for Loudness {
-    type Error = anyhow::Error;
-
-    fn try_from(report: LoudnormReport) -> anyhow::Result<Self> {
-        Ok(Self {
-            i: report.input_i.parse()?,
-            tp: report.input_tp.parse()?,
-            lra: report.input_lra.parse()?,
-            thresh: report.input_thresh.parse()?,
-            offset: report.target_offset.parse()?,
-        })
-    }
+/// The integrated loudness and true peak of ffmpeg's ebur128 summary
+fn parse_summary(log: &str) -> anyhow::Result<Loudness> {
+    let summary = log.rsplit_once("Summary:").ok_or_else(|| anyhow::anyhow!("no loudness summary"))?.1;
+    let value = |name: &str| {
+        let found = SUMMARY_VALUE.captures_iter(summary).find(|captures| &captures[1] == name);
+        found.and_then(|captures| captures[2].parse().ok()).ok_or_else(|| anyhow::anyhow!("no {name} in the summary"))
+    };
+    Ok(Loudness { i: value("I")?, tp: value("Peak")? })
 }
 
 #[cfg(test)]
@@ -139,31 +128,36 @@ mod tests {
     use super::*;
 
     fn normalizer() -> Normalizer {
-        Normalizer::new(LoudnessConfig { normalize: true, integrated: -16.0, true_peak: -1.5, range: 11.0 })
+        Normalizer::new(LoudnessConfig { normalize: true, integrated: -16.0, true_peak: -1.5 })
     }
 
     #[test]
-    fn builds_filters() {
-        assert_eq!(normalizer().stream_filter(), "loudnorm=I=-16:TP=-1.5:LRA=11");
-        let loud = Loudness { i: -9.5, tp: 0.2, lra: 4.0, thresh: -19.6, offset: 0.1 };
-        assert_eq!(normalizer().file_filter(Some(loud)), "volume=-6.50dB");
+    fn loud_songs_are_lowered_to_the_target() {
+        assert_eq!(normalizer().filter(Some(Loudness { i: -9.5, tp: 0.2 })), "volume=-6.50dB");
     }
 
     #[test]
     fn quiet_songs_are_raised_only_up_to_the_peak_limit() {
-        let quiet = Loudness { i: -24.0, tp: -4.0, lra: 18.0, thresh: -34.0, offset: 0.0 };
-        assert_eq!(normalizer().file_filter(Some(quiet)), "volume=2.50dB");
+        assert_eq!(normalizer().filter(Some(Loudness { i: -24.0, tp: -4.0 })), "volume=2.50dB");
     }
 
     #[test]
-    fn silent_files_have_no_measurement() {
-        let report = LoudnormReport {
-            input_i: "-inf".into(),
-            input_tp: "-inf".into(),
-            input_lra: "0.00".into(),
-            input_thresh: "-70.00".into(),
-            target_offset: "inf".into(),
-        };
-        assert!(!Loudness::try_from(report).unwrap().is_finite());
+    fn unknown_loudness_is_only_turned_down() {
+        assert!(normalizer().filter(None).starts_with("acompressor=detection=rms:threshold=-18.0dB"));
+    }
+
+    #[test]
+    fn reads_the_ebur128_summary() {
+        let log = "[Parsed_ebur128_0 @ 0x1] Summary:\n\n  Integrated loudness:\n    I:         -13.7 LUFS\n    \
+                   Threshold: -24.0 LUFS\n\n  True peak:\n    Peak:        0.1 dBFS\n";
+        assert_eq!(parse_summary(log).unwrap(), Loudness { i: -13.7, tp: 0.1 });
+        let silent = "Summary:\n    I:         -70.0 LUFS\n    Peak:       -inf dBFS\n";
+        assert!(parse_summary(silent).unwrap().tp.is_infinite());
+    }
+
+    #[test]
+    fn reads_measurements_saved_by_older_versions() {
+        let old = r#"{"i":-9.5,"tp":0.2,"lra":4.0,"thresh":-19.6,"offset":0.1}"#;
+        assert_eq!(serde_json::from_str::<Loudness>(old).unwrap(), Loudness { i: -9.5, tp: 0.2 });
     }
 }

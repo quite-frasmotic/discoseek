@@ -5,7 +5,7 @@ to Soulseek and YouTube through a [sockseek](https://github.com/fiso64/sockseek)
 
 - Library first, Soulseek/YouTube when a song isn't in it
 - Spotify and YouTube links, including playlists and albums
-- Even loudness (EBU R128)
+- Even loudness like Apple's Sound Check: one fixed volume change per song, measured ahead of time
 - Downloads from Discord, with large files sent to Litterbox or Zipline
 - Autoplay of random or similar songs when the queue ends
 - Per-server settings in `/settings`, with secrets stored encrypted
@@ -76,9 +76,8 @@ Read from the environment or `data.env`.
 | `SPOTIFY_API` | `1` | `1` reads Spotify links without an account (max 100 songs); `0` passes them to sockseek |
 | `SPOTIFY_API_CONCURRENCY` | `3` | Spotify songs searched in parallel |
 | `NORMALIZE_AUDIO` | `1` | `0` uses ReplayGain tags only |
-| `LOUDNORM_I` | `-16` | Target loudness (LUFS) |
-| `LOUDNORM_TP` | `-1` | True peak limit (dBTP) |
-| `LOUDNORM_LRA` | `20` | Loudness range while normalising on the fly |
+| `LOUDNORM_I` | `-16` | Target loudness (LUFS); `-16` matches Apple's Sound Check |
+| `LOUDNORM_TP` | `-1` | True peak limit (dBTP); quiet songs are only raised this far |
 | `DOWNLOAD_MAX_MB` | `20` | Larger downloads go to the file host |
 
 ## Data

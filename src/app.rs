@@ -68,7 +68,7 @@ impl App {
             Track::Fetched(song) if song.loudness().is_some() => Normalisation::Full,
             Track::Library(song) if self.library_loudness.get(&song.id).is_some() => Normalisation::Full,
             Track::Library(song) if self.library_loudness.is_measuring(&song.id) => Normalisation::Measuring,
-            _ => Normalisation::OnTheFly,
+            _ => Normalisation::Unmeasured,
         };
         Some(state)
     }
