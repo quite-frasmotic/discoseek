@@ -1,10 +1,12 @@
 //! The songs of a playlist or album are added to the queue as they finish downloading, each placed among
-//! the collection's songs still queued by its place in the album (or playlist) when that is known.
+//! the collection's songs still queued by its place in the album (or playlist) when that is known, or at a
+//! random place among them when the collection is shuffled.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use rand::Rng;
 use tokio::task::AbortHandle;
 
 use super::Player;
@@ -12,13 +14,20 @@ use crate::app::App;
 use crate::sockseek::{CollectionSong, SongStream};
 use crate::track::Track;
 
-/// The place of each song of a collection, by song key
+/// The place of each song of a collection, by song key (0 for all songs of a shuffled collection)
 type Positions = HashMap<String, u32>;
 
 /// A playlist or album whose songs are being added
 pub(super) struct Collection {
     pub(super) task: AbortHandle,
     progress: CollectionProgress,
+}
+
+/// A playlist or album to add
+pub struct NewCollection {
+    /// Such as "an album: <search>"
+    pub description: String,
+    pub shuffled: bool,
 }
 
 /// How far the songs of a playlist or album have been added
@@ -33,12 +42,12 @@ pub struct CollectionProgress {
 
 impl Player {
     /// Adds the songs to the queue in the background, until they are all there or the queue is cleared
-    pub fn start_collection(self: &Arc<Self>, app: &Arc<App>, songs: SongStream, description: String) {
-        let progress =
-            CollectionProgress { description: description.clone(), added: 0, failed: 0, started: SystemTime::now() };
+    pub fn start_collection(self: &Arc<Self>, app: &Arc<App>, songs: SongStream, collection: NewCollection) {
+        let description = collection.description.clone();
+        let progress = CollectionProgress { description, added: 0, failed: 0, started: SystemTime::now() };
         // Locked while the task starts, so that it finds the collection to record its progress in
         let mut state = self.state();
-        let task = tokio::spawn(self.clone().add_collection(app.clone(), songs, description));
+        let task = tokio::spawn(self.clone().add_collection(app.clone(), songs, collection));
         state.collection = Some(Collection { task: task.abort_handle(), progress });
     }
 
@@ -56,7 +65,8 @@ impl Player {
         }
     }
 
-    async fn add_collection(self: Arc<Self>, app: Arc<App>, mut songs: SongStream, description: String) {
+    async fn add_collection(self: Arc<Self>, app: Arc<App>, mut songs: SongStream, collection: NewCollection) {
+        let NewCollection { description, shuffled } = collection;
         let (mut added, mut positions) = (0, Positions::new());
         while let Some(song) = songs.recv().await {
             if app.songbird.get(self.guild).is_none() {
@@ -65,7 +75,11 @@ impl Player {
             match song {
                 Ok(song) => {
                     self.record_collection_song(true);
-                    self.enqueue_in_place(song, &mut positions);
+                    if shuffled {
+                        self.enqueue_shuffled(song, &mut positions);
+                    } else {
+                        self.enqueue_in_place(song, &mut positions);
+                    }
                     added += 1;
                     app.evict_cache();
                     self.play_next(&app).await;
@@ -98,6 +112,19 @@ impl Player {
         let later = state.queue.iter().position(|track| place_of(track).is_some_and(|place| place > position));
         let after_last = state.queue.iter().rposition(|track| place_of(track).is_some()).map(|index| index + 1);
         let index = later.or(after_last).unwrap_or(state.queue.len());
+        state.queue.insert(index, Track::Fetched(song.song));
+    }
+
+    /// Queues the song at a random place among the queued songs of the collection, or last when there are none
+    fn enqueue_shuffled(&self, song: CollectionSong, positions: &mut Positions) {
+        let mut state = self.state();
+        let is_collected =
+            |track: &Track| matches!(track, Track::Fetched(queued) if positions.contains_key(&queued.key));
+        let end = state.queue.len();
+        let first = state.queue.iter().position(is_collected).unwrap_or(end);
+        let after_last = state.queue.iter().rposition(is_collected).map_or(end, |index| index + 1);
+        let index = rand::rng().random_range(first..=after_last);
+        positions.insert(song.song.key.clone(), 0);
         state.queue.insert(index, Track::Fetched(song.song));
     }
 }

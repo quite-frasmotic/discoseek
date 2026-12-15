@@ -51,6 +51,11 @@ const COMMANDS: &[Entry] = &[
             command
                 .description("Plays a playlist from the library")
                 .add_option(text_option("query", "The name of a library playlist"))
+                .add_option(CreateCommandOption::new(
+                    CommandOptionType::Boolean,
+                    "shuffle",
+                    "Add the songs in random order (default: the server's \"Shuffle playlists\" setting)",
+                ))
         },
         run: |invocation| Box::pin(play::playlist(invocation)),
     },

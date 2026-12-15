@@ -5,7 +5,7 @@ mod playback;
 mod state;
 mod voice_status;
 
-pub use collection::CollectionProgress;
+pub use collection::{CollectionProgress, NewCollection};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::RangeInclusive;

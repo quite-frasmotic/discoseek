@@ -13,8 +13,10 @@ use super::status::with_status;
 use crate::app::App;
 use crate::audio::Normalisation;
 use crate::library_loudness::{self, LibrarySource};
-use crate::player::Player;
-use crate::sockseek::{Fetcher, Link, LinkKind, SongStream};
+use rand::seq::SliceRandom;
+
+use crate::player::{NewCollection, Player};
+use crate::sockseek::{CollectionKind, Fetcher, Link, LinkKind, SongStream};
 use crate::subsonic::{SearchCounts, Subsonic};
 use crate::track::Track;
 use crate::ui::{self, AnswerEditor, Reply, TrackCard};
@@ -38,10 +40,11 @@ pub async fn play(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     let Some(player) = invocation.join_for_playback().await else { return Ok(()) };
     let query = invocation.text_option("query");
     let link = Link::parse(query);
-    if let Some(link) = link.filter(|link| link.is_collection) {
-        let description = format!("a playlist: {}", query.trim());
+    if let Some((link, kind)) = link.and_then(|link| link.collection.map(|kind| (link, kind))) {
+        let shuffled = kind == CollectionKind::Playlist && player.settings().shuffle_playlists;
+        let collection = NewCollection { description: format!("a playlist: {}", query.trim()), shuffled };
         let songs = |fetcher: &Arc<Fetcher>| fetcher.fetch_collection(query, link.kind);
-        return start_collection(invocation, &player, songs, description).await;
+        return start_collection(invocation, &player, songs, collection).await;
     }
     if link.is_none()
         && let Some(terms) = album_search_terms(query)
@@ -88,8 +91,15 @@ pub async fn playlist(invocation: &Invocation<'_>) -> anyhow::Result<()> {
     };
     let playlist = subsonic.playlist(&found.id).await?;
     let cover = subsonic.cover_file(playlist.cover_id.as_deref()).await;
-    player.enqueue(playlist.songs.iter().cloned().map(Track::Library));
-    invocation.responder.send(ui::playlist_added(invocation.user_name(), &playlist, cover)).await;
+    let mut songs = playlist.songs.clone();
+    let shuffled = invocation.bool_option("shuffle").unwrap_or_else(|| player.settings().shuffle_playlists);
+    if shuffled {
+        songs.shuffle(&mut rand::rng());
+    }
+    player.enqueue(songs.into_iter().map(Track::Library));
+    let action = if shuffled { "added playlist to queue, shuffled" } else { "added playlist to queue" };
+    let title = format!("{} {action}", invocation.user_name());
+    invocation.responder.send(ui::playlist_added(title, &playlist, cover)).await;
     player.play_next(invocation.app).await;
     Ok(())
 }
@@ -146,7 +156,8 @@ async fn queue_album(invocation: &Invocation<'_>, player: &Arc<Player>, terms: &
             return invocation.refuse(format!("No album found for **{terms}**.")).await;
         }
         let songs = |fetcher: &Arc<Fetcher>| fetcher.fetch_album(terms);
-        return start_collection(invocation, player, songs, format!("an album: {terms}")).await;
+        let collection = NewCollection { description: format!("an album: {terms}"), shuffled: false };
+        return start_collection(invocation, player, songs, collection).await;
     };
     let album = subsonic.album(&first.id).await?;
     let cover = subsonic.cover_file(album.cover_id.as_deref()).await;
@@ -161,7 +172,7 @@ async fn start_collection(
     invocation: &Invocation<'_>,
     player: &Arc<Player>,
     songs: impl FnOnce(&Arc<Fetcher>) -> SongStream,
-    description: String,
+    collection: NewCollection,
 ) -> anyhow::Result<()> {
     let Some(fetcher) = &invocation.app.fetcher else {
         return invocation.refuse(SOCKSEEK_DISABLED_MESSAGE).await;
@@ -169,10 +180,11 @@ async fn start_collection(
     if player.is_adding_collection() {
         return invocation.refuse("A playlist or album is still being added. Use /clear to stop it.").await;
     }
-    let reply = Reply::new(format!("{} started adding {description}", invocation.user_name()))
-        .description("Songs are added to the queue as they finish downloading.");
+    let order = if collection.shuffled { " in random order" } else { "" };
+    let reply = Reply::new(format!("{} started adding {}", invocation.user_name(), collection.description))
+        .description(format!("Songs are added to the queue{order} as they finish downloading."));
     invocation.responder.send(reply).await;
-    player.start_collection(invocation.app, songs(fetcher), description);
+    player.start_collection(invocation.app, songs(fetcher), collection);
     Ok(())
 }
 

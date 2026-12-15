@@ -388,9 +388,9 @@ pub fn album_added(user: &str, album: &Album, cover: PathBuf) -> Reply {
     Reply::new(format!("{user} added album to queue")).description(description).thumbnail(cover)
 }
 
-pub fn playlist_added(user: &str, playlist: &Playlist, cover: PathBuf) -> Reply {
+pub fn playlist_added(title: String, playlist: &Playlist, cover: PathBuf) -> Reply {
     let description = format!("**{}**\n{}", playlist.name, songs_and_duration(playlist.song_count, playlist.duration));
-    Reply::new(format!("{user} added playlist to queue")).description(description).thumbnail(cover)
+    Reply::new(title).description(description).thumbnail(cover)
 }
 
 pub fn discography_added(user: &str, artist: &str, albums: &[Album], cover: PathBuf) -> Reply {

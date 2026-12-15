@@ -68,6 +68,14 @@ impl Invocation<'_> {
         }
     }
 
+    pub fn bool_option(&self, name: &str) -> Option<bool> {
+        let options = self.command.data.options();
+        options.into_iter().find(|option| option.name == name).and_then(|option| match option.value {
+            ResolvedValue::Boolean(value) => Some(value),
+            _ => None,
+        })
+    }
+
     /// Tells the user why the command does nothing
     pub async fn refuse(&self, message: impl Into<String>) -> anyhow::Result<()> {
         self.responder.error(message).await;

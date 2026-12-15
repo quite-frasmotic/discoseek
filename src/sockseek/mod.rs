@@ -14,7 +14,7 @@ mod spotify;
 mod status;
 
 pub use fetch::{CollectionSong, Fetcher, SongStream};
-pub use links::{Link, LinkKind};
+pub use links::{CollectionKind, Link, LinkKind};
 pub use song::{FetchedSong, Origin};
 pub use status::FetchStatus;
 
