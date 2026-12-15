@@ -18,6 +18,9 @@ use crate::audio::Normalisation;
 use crate::subsonic::{Album, Playlist};
 use crate::track::{Track, duration};
 
+/// Every message is sent as @silent: it notifies nobody
+const SILENT: MessageFlags = MessageFlags::SUPPRESS_NOTIFICATIONS;
+
 const ACCENT: Colour = Colour::new(0x50C470);
 const ERROR_ACCENT: Colour = Colour::new(0xE5484D);
 /// Discord allows 4000 characters of text in a message; some are kept for the heading
@@ -120,7 +123,7 @@ impl Reply {
 
     fn flags(&self) -> MessageFlags {
         let ephemeral = if self.ephemeral { MessageFlags::EPHEMERAL } else { MessageFlags::empty() };
-        MessageFlags::IS_COMPONENTS_V2 | ephemeral
+        MessageFlags::IS_COMPONENTS_V2 | SILENT | ephemeral
     }
 
     /// The panel; `thumbnail` says whether the picture is attached as [`THUMBNAIL_NAME`]
@@ -163,7 +166,7 @@ impl Reply {
 
     /// The message to post in a channel (without a picture)
     pub fn message(&self) -> CreateMessage<'static> {
-        CreateMessage::new().flags(MessageFlags::IS_COMPONENTS_V2).components(self.components(false))
+        CreateMessage::new().flags(MessageFlags::IS_COMPONENTS_V2 | SILENT).components(self.components(false))
     }
 }
 
@@ -209,12 +212,12 @@ impl<'a> Responder<'a> {
 
     /// Shows that the bot is thinking: fetching a song can take over a minute
     pub async fn defer(&self) {
-        self.defer_as(CreateInteractionResponseMessage::new()).await;
+        self.defer_as(CreateInteractionResponseMessage::new().flags(SILENT)).await;
     }
 
     /// Shows only to the user that the bot is thinking; the reply that follows is only shown to them too
     pub async fn defer_privately(&self) {
-        self.defer_as(CreateInteractionResponseMessage::new().ephemeral(true)).await;
+        self.defer_as(CreateInteractionResponseMessage::new().flags(SILENT).ephemeral(true)).await;
     }
 
     async fn defer_as(&self, message: CreateInteractionResponseMessage<'_>) {
@@ -277,7 +280,7 @@ impl<'a> Responder<'a> {
     /// Posts a file, or a plain text, in a new message
     pub async fn follow_up_with(&self, content: String, file: Option<CreateAttachment<'static>>, ephemeral: bool) {
         self.defer().await;
-        let mut message = CreateInteractionResponseFollowup::new().content(content).ephemeral(ephemeral);
+        let mut message = CreateInteractionResponseFollowup::new().flags(SILENT).content(content).ephemeral(ephemeral);
         if let Some(file) = file {
             message = message.add_file(file);
         }
