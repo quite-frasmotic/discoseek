@@ -3,7 +3,7 @@
 use futures::future::BoxFuture;
 use serenity::all::{CommandOptionType, CreateCommand, CreateCommandOption, Permissions};
 
-use super::{Invocation, control, jammer, play, queue, queue_view, settings, voice, wrong};
+use super::{Invocation, control, jammer, lyrics, play, queue, queue_view, settings, voice, wrong};
 
 const PLAY_QUERY: &str =
     "A search query, or a Spotify/YouTube link; add \"album\" or \"full album\" to queue a whole album";
@@ -98,6 +98,11 @@ const COMMANDS: &[Entry] = &[
         name: "nowplaying",
         describe: |command| command.description("Show the current track and its details"),
         run: |invocation| Box::pin(control::now_playing(invocation)),
+    },
+    Entry {
+        name: "lyrics",
+        describe: |command| command.description("Show the lyrics of the current track live, as they are sung"),
+        run: |invocation| Box::pin(lyrics::lyrics(invocation)),
     },
     Entry {
         name: "queue",

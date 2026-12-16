@@ -11,7 +11,7 @@ use serenity::all::{
     CreateContainerComponent, CreateInteractionResponse, CreateInteractionResponseFollowup,
     CreateInteractionResponseMessage, CreateMessage, CreateModal, CreateSection, CreateSectionAccessory,
     CreateSectionComponent, CreateSelectMenu, CreateSeparator, CreateTextDisplay, CreateThumbnail,
-    CreateUnfurledMediaItem, EditInteractionResponse, Http, InteractionId, MessageFlags,
+    CreateUnfurledMediaItem, EditInteractionResponse, EditMessage, Http, InteractionId, Message, MessageFlags,
 };
 
 use crate::audio::Normalisation;
@@ -179,6 +179,11 @@ impl Reply {
         }
     }
 
+    /// The edit that makes a posted message show this reply (without a picture)
+    pub fn edit(&self) -> EditMessage<'static> {
+        EditMessage::new().components(self.components(false))
+    }
+
     /// The message to post in a channel (without a picture)
     pub fn message(&self) -> CreateMessage<'static> {
         CreateMessage::new().flags(MessageFlags::IS_COMPONENTS_V2 | SILENT).components(self.components(false))
@@ -267,6 +272,12 @@ impl<'a> Responder<'a> {
         if let Err(error) = result {
             tracing::error!("sending the message {:?} failed: {error}", reply.title);
         }
+    }
+
+    /// The message that answered the interaction
+    pub async fn sent_message(&self) -> Option<Message> {
+        let message = self.http.get_original_interaction_response(self.token).await;
+        message.inspect_err(|error| tracing::error!("getting the answer message failed: {error}")).ok()
     }
 
     pub async fn error(&self, message: impl Into<String>) {

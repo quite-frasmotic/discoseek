@@ -12,6 +12,7 @@ mod inflight;
 mod jammer;
 mod library_loudness;
 mod logging;
+mod lyrics;
 mod player;
 mod presence;
 mod secret;

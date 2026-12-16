@@ -1,8 +1,11 @@
 //! The JSON of the Subsonic API, and the items the bot uses.
 
+use std::time::Duration;
+
 use serde::Deserialize;
 
 use super::{Result, SubsonicError};
+use crate::lyrics::{Line, Lyrics};
 use crate::track::{AudioFormat, LibrarySong, TrackInfo};
 
 #[derive(Deserialize)]
@@ -271,6 +274,63 @@ impl From<PlaylistJson> for Playlist {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LyricsBody {
+    #[serde(default)]
+    pub(super) lyrics_list: LyricsList,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LyricsList {
+    #[serde(default)]
+    structured_lyrics: Vec<StructuredLyrics>,
+}
+
+impl LyricsList {
+    pub(super) fn into_lyrics(self) -> Option<Lyrics> {
+        let mut found = self.structured_lyrics;
+        found.retain(|lyrics| !lyrics.line.is_empty());
+        found.sort_by_key(|lyrics| !lyrics.synced);
+        found.into_iter().next().map(StructuredLyrics::into_lyrics)
+    }
+}
+
+#[derive(Deserialize)]
+struct StructuredLyrics {
+    #[serde(default)]
+    synced: bool,
+    /// Milliseconds the lines are shown earlier
+    #[serde(default)]
+    offset: i64,
+    #[serde(default)]
+    line: Vec<LyricLineJson>,
+}
+
+impl StructuredLyrics {
+    fn into_lyrics(self) -> Lyrics {
+        if !self.synced {
+            return Lyrics::Plain(self.line.into_iter().map(|line| line.value).collect::<Vec<_>>().join("\n"));
+        }
+        let start = |millis: u64| Duration::from_millis(millis.saturating_add_signed(-self.offset));
+        Lyrics::Synced(
+            self.line
+                .into_iter()
+                .map(|line| Line { start: start(line.start.unwrap_or(0)), text: line.value })
+                .collect(),
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct LyricLineJson {
+    /// Milliseconds
+    start: Option<u64>,
+    #[serde(default)]
+    value: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,5 +349,16 @@ mod tests {
         let results: SearchResults = envelope.into_result().unwrap().search_result3.into();
         assert_eq!(results.songs[0].info.title, "Song");
         assert_eq!(results.songs[0].info.artist, "Unknown Artist");
+    }
+
+    #[test]
+    fn reads_synced_lyrics_first() {
+        let json = r#"{"lyricsList": {"structuredLyrics": [
+            {"synced": false, "line": [{"value": "plain"}]},
+            {"synced": true, "offset": 100, "line": [{"start": 1100, "value": "synced"}]}
+        ]}}"#;
+        let body: LyricsBody = serde_json::from_str(json).unwrap();
+        let Some(Lyrics::Synced(lines)) = body.lyrics_list.into_lyrics() else { panic!("expected synced lyrics") };
+        assert_eq!(lines, vec![Line { start: Duration::from_secs(1), text: "synced".into() }]);
     }
 }

@@ -15,10 +15,11 @@ use tokio::io::AsyncWriteExt;
 
 pub use model::{Album, Playlist, SearchResults};
 use model::{
-    AlbumBody, ArtistBody, Envelope, PlaylistBody, PlaylistsBody, RandomSongsBody, SearchBody, SimilarSongsBody,
-    SongBody,
+    AlbumBody, ArtistBody, Envelope, LyricsBody, PlaylistBody, PlaylistsBody, RandomSongsBody, SearchBody,
+    SimilarSongsBody, SongBody,
 };
 
+use crate::lyrics::Lyrics;
 use crate::secret::Secret;
 use crate::track::LibrarySong;
 
@@ -139,6 +140,12 @@ impl Subsonic {
         let params = [("id", id.to_owned()), ("count", count.to_string())];
         let body: SimilarSongsBody = self.get("getSimilarSongs.view", &params).await?;
         Ok(body.similar_songs.song.into_iter().map(Into::into).collect())
+    }
+
+    /// The song's lyrics, synced ones first (an OpenSubsonic extension that some servers lack)
+    pub async fn lyrics(&self, id: &str) -> Result<Option<Lyrics>> {
+        let body: LyricsBody = self.get("getLyricsBySongId.view", &[("id", id.to_owned())]).await?;
+        Ok(body.lyrics_list.into_lyrics())
     }
 
     /// The cached cover art, or the placeholder when there is none

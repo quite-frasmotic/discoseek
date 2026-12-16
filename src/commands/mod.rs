@@ -5,6 +5,7 @@ mod connections;
 mod control;
 mod definitions;
 mod jammer;
+mod lyrics;
 mod play;
 mod queue;
 mod queue_view;
