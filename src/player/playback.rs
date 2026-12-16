@@ -95,6 +95,7 @@ impl Player {
         tracing::info!("started playing: {} by {}", track.info().title, track.info().artist);
         match &track {
             Track::Fetched(song) => {
+                self.refresh_voice_status_when_downloaded(app, song.clone());
                 let song = song.clone();
                 tokio::spawn(continue_from_finished_file(app.clone(), song, audio.swap, audio.from_growing_file));
             }
