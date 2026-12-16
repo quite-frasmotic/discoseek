@@ -97,9 +97,7 @@ async fn send_file(app: &App, responder: &Responder<'_>, info: &TrackInfo, path:
     let size = path.metadata().map(|metadata| metadata.len()).unwrap_or(0);
     if size <= destination.upload_limit.min(app.config.download.upload_limit) {
         return match tokio::fs::read(path).await {
-            Ok(bytes) => {
-                responder.follow_up_with(info.heading(), Some(CreateAttachment::bytes(bytes, name)), false).await
-            }
+            Ok(bytes) => responder.follow_up_file(CreateAttachment::bytes(bytes, name)).await,
             Err(error) => responder.error(format!("Reading the file failed: {error}")).await,
         };
     }
@@ -119,7 +117,7 @@ async fn send_file(app: &App, responder: &Responder<'_>, info: &TrackInfo, path:
         info.heading(),
         size as f64 / 1_000_000.0
     );
-    responder.follow_up_with(text, None, false).await;
+    responder.follow_up_text(text).await;
 }
 
 fn file_name(info: &TrackInfo, extension: &str) -> String {

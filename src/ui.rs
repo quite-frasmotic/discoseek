@@ -292,14 +292,19 @@ impl<'a> Responder<'a> {
         }
     }
 
-    /// Posts a file, or a plain text, in a new message
-    pub async fn follow_up_with(&self, content: String, file: Option<CreateAttachment<'static>>, ephemeral: bool) {
+    /// Posts a plain text in a new message
+    pub async fn follow_up_text(&self, content: String) {
+        self.send_follow_up(CreateInteractionResponseFollowup::new().content(content)).await;
+    }
+
+    /// Posts a file in a new message
+    pub async fn follow_up_file(&self, file: CreateAttachment<'static>) {
+        self.send_follow_up(CreateInteractionResponseFollowup::new().add_file(file)).await;
+    }
+
+    async fn send_follow_up(&self, message: CreateInteractionResponseFollowup<'_>) {
         self.defer().await;
-        let mut message = CreateInteractionResponseFollowup::new().flags(SILENT).content(content).ephemeral(ephemeral);
-        if let Some(file) = file {
-            message = message.add_file(file);
-        }
-        if let Err(error) = message.execute(self.http, None, self.token).await {
+        if let Err(error) = message.flags(SILENT).execute(self.http, None, self.token).await {
             tracing::error!("sending the follow-up failed: {error}");
         }
     }
