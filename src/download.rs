@@ -10,13 +10,13 @@ use std::sync::LazyLock;
 
 use parking_lot::Mutex;
 use regex::Regex;
-use serenity::all::{CreateAttachment, GuildId};
+use serenity::all::{CreateAttachment, GuildId, UserId};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::app::App;
 use crate::file_host::Upload;
 use crate::track::{Track, TrackInfo};
-use crate::ui::Responder;
+use crate::ui::{Reply, Responder};
 
 const TEMP_DIR: &str = "cache/dl";
 const FILE_NAME_LIMIT: usize = 120;
@@ -47,6 +47,8 @@ pub struct Destination {
     pub guild: GuildId,
     /// Its upload limit, which boosts raise
     pub upload_limit: u64,
+    /// Who asked for the file
+    pub requester: UserId,
 }
 
 /// Posts the track's audio file in a new message, or a download link when it is too large
@@ -102,13 +104,15 @@ async fn send_file(app: &App, responder: &Responder<'_>, info: &TrackInfo, path:
         };
     }
     let Some(host) = app.file_host(destination.guild) else {
-        return responder.error("The file is too large for Discord, and no file host is set up in /settings.").await;
+        let message = "The file is too large for Discord, and no file host is set up in /settings.";
+        return responder.send(too_large_error(destination.requester, message)).await;
     };
     let link = match host.upload(&app.http, Upload { path, name: upload_name(&name) }).await {
         Ok(link) => link,
         Err(error) => {
             tracing::error!("uploading {name} to the file host failed: {error:#}");
-            return responder.error("The file is too large for Discord and the upload to the file host failed.").await;
+            let message = "The file is too large for Discord and the upload to the file host failed.";
+            return responder.send(too_large_error(destination.requester, message)).await;
         }
     };
     let expiry = host.expiry();
@@ -118,6 +122,12 @@ async fn send_file(app: &App, responder: &Responder<'_>, info: &TrackInfo, path:
         size as f64 / 1_000_000.0
     );
     responder.follow_up_text(text).await;
+}
+
+fn too_large_error(requester: UserId, message: &str) -> Reply {
+    let mut reply = Reply::error(message);
+    reply.title = format!("<@{requester}> - error when trying to send the song download");
+    reply
 }
 
 fn file_name(info: &TrackInfo, extension: &str) -> String {

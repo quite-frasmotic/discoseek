@@ -99,7 +99,11 @@ impl Invocation<'_> {
 
     /// This server, as the destination of a file
     pub fn destination(&self) -> Destination {
-        Destination { guild: self.guild, upload_limit: upload_limit(self.ctx, self.guild) }
+        Destination {
+            guild: self.guild,
+            upload_limit: upload_limit(self.ctx, self.guild),
+            requester: self.command.user.id,
+        }
     }
 }
 
@@ -149,7 +153,7 @@ async fn download_button(
     let Some(guild) = component.guild_id else {
         return responder.error(GUILD_ONLY_MESSAGE).await;
     };
-    let destination = Destination { guild, upload_limit: upload_limit(ctx, guild) };
+    let destination = Destination { guild, upload_limit: upload_limit(ctx, guild), requester: component.user.id };
     responder.defer().await;
     match control::track_of_download_id(app, guild, download_id).await {
         Ok(Some(track)) => crate::download::send_track_file(app, responder, &track, destination).await,
