@@ -87,7 +87,11 @@ impl TrackInfo {
         format!("{}\n{} ({})", self.heading(), self.album, duration(self.duration))
     }
 
+    /// "Artist - Title", or the title alone when the artist is unknown
     pub fn heading(&self) -> String {
+        if self.artist.is_empty() {
+            return self.title.clone();
+        }
         format!("{} - {}", self.artist, self.title)
     }
 }

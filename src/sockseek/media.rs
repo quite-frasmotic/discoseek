@@ -57,11 +57,11 @@ impl Probe {
         (!parts.is_empty()).then(|| parts.join(" - "))
     }
 
-    /// The tags, or else the search string and where the song came from
+    /// The tags, or else the search string as the title and where the song came from as the album
     pub fn track_info(&self, query: &str, origin: Origin) -> TrackInfo {
         TrackInfo {
             title: self.title.clone().unwrap_or_else(|| query.into()),
-            artist: self.artist.clone().unwrap_or_else(|| origin.label().into()),
+            artist: self.artist.clone().unwrap_or_default(),
             album: self.album.clone().unwrap_or_else(|| origin.label().into()),
             duration: self.duration,
             format: self.format.clone(),

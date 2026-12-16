@@ -121,7 +121,7 @@ async fn send_file(app: &App, responder: &Responder<'_>, info: &TrackInfo, path:
 }
 
 fn file_name(info: &TrackInfo, extension: &str) -> String {
-    let name = UNSAFE_FILE_NAME_CHARS.replace_all(&format!("{} - {}", info.artist, info.title), "_").into_owned();
+    let name = UNSAFE_FILE_NAME_CHARS.replace_all(&info.heading(), "_").into_owned();
     let name: String = name.trim_matches([' ', '.']).chars().take(FILE_NAME_LIMIT).collect();
     if name.is_empty() { format!("track{extension}") } else { name + extension }
 }
