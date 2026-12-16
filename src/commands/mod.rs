@@ -7,6 +7,7 @@ mod definitions;
 mod jammer;
 mod play;
 mod queue;
+mod queue_view;
 mod settings;
 mod status;
 mod voice;
@@ -130,7 +131,11 @@ pub async fn run_component(app: &Arc<App>, ctx: &Context, component: &ComponentI
         return download_button(app, ctx, component, &responder, download_id).await;
     }
     if id.starts_with(settings::ID_PREFIX) {
-        settings::change(app, &responder, component).await;
+        return settings::change(app, &responder, component).await;
+    }
+    if id.starts_with(queue_view::PAGE_PREFIX) {
+        let Some(guild) = component.guild_id else { return responder.error(GUILD_ONLY_MESSAGE).await };
+        queue_view::turn_page(app, guild, &responder, id).await;
     }
 }
 

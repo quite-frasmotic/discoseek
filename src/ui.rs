@@ -284,8 +284,9 @@ impl<'a> Responder<'a> {
     /// Replaces the message of the button that was pressed
     pub async fn update_message(&self, reply: Reply) {
         self.set_answer(Answer::Sent);
-        let (components, _) = reply.parts().await;
-        let message = CreateInteractionResponseMessage::new().flags(reply.flags()).components(components);
+        let (components, thumbnail) = reply.parts().await;
+        let message =
+            CreateInteractionResponseMessage::new().flags(reply.flags()).components(components).files(thumbnail);
         let update = CreateInteractionResponse::UpdateMessage(message);
         if let Err(error) = update.execute(self.http, self.id, self.token).await {
             tracing::error!("updating the message {:?} failed: {error}", reply.title);
@@ -439,7 +440,7 @@ pub fn songs_and_duration(song_count: u32, seconds: u32) -> String {
     format!("{song_count} songs ({})", duration(seconds))
 }
 
-fn truncate(text: &str, limit: usize) -> String {
+pub fn truncate(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
     }

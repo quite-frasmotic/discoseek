@@ -3,7 +3,7 @@
 use futures::future::BoxFuture;
 use serenity::all::{CommandOptionType, CreateCommand, CreateCommandOption, Permissions};
 
-use super::{Invocation, control, jammer, play, queue, settings, voice, wrong};
+use super::{Invocation, control, jammer, play, queue, queue_view, settings, voice, wrong};
 
 const PLAY_QUERY: &str =
     "A search query, or a Spotify/YouTube link; add \"album\" or \"full album\" to queue a whole album";
@@ -102,7 +102,7 @@ const COMMANDS: &[Entry] = &[
     Entry {
         name: "queue",
         describe: |command| command.description("View the current queue"),
-        run: |invocation| Box::pin(control::show_queue(invocation)),
+        run: |invocation| Box::pin(queue_view::show_queue(invocation)),
     },
     Entry {
         name: "history",
