@@ -77,7 +77,7 @@ impl Jammers {
             jam.stop();
             return Toggled::Off;
         }
-        let feed = Arc::new(VoiceFeed::default());
+        let feed = Arc::new(VoiceFeed::new());
         let track = call.play_input(live_input(FeedStream::new(feed.clone()), READ_AHEAD_BYTES));
         voice.jams.insert(target, Jam { feed, track });
         Toggled::On
