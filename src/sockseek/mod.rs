@@ -1,5 +1,6 @@
 //! Songs that are not in the library, fetched through the sockseek daemon: Soulseek first, then YouTube
-//! (the daemon's yt-dlp fallback). Spotify links are read here and searched as "Artist - Title".
+//! (the daemon's yt-dlp fallback). Spotify and YouTube video links are read here and searched as
+//! "Artist - Title".
 
 mod api;
 mod cache;
@@ -12,6 +13,7 @@ mod media;
 mod song;
 mod spotify;
 mod status;
+mod youtube;
 
 pub use fetch::{CollectionSong, Fetcher, SongStream};
 pub use links::{CollectionKind, Link, LinkKind};

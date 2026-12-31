@@ -14,6 +14,7 @@ use super::deezer::{Deezer, KnownSong};
 use super::media::{ArtworkFinder, Probe, cover_of};
 use super::song::SongState;
 use super::status::{FetchStatus, StatusSender};
+use super::youtube::Video;
 use super::{FetchedSong, LinkKind, Origin, Result, SockseekError, spotify};
 use crate::audio::{Loudness, Normalizer};
 use crate::config::SockseekConfig;
@@ -45,18 +46,34 @@ pub struct Fetcher {
     measurements: Inflight<Option<Loudness>>,
 }
 
-/// A song to download: its cache key, search string or link, and who watches the download
 /// A downloaded file, and its job, which keeps the file's directory until it is dropped
 struct Found {
     download: Download,
     job: Downloads,
 }
 
+/// A song to download: its cache key, what is searched, and who watches the download
 struct SongRequest {
     key: String,
+    target: Target,
+    waiter: Waiter,
+}
+
+/// A search string or playlist link, and the video it was read from
+struct Target {
     query: String,
     kind: InputKind,
-    waiter: Waiter,
+    video: Option<Video>,
+}
+
+impl Target {
+    fn search(text: &str) -> Self {
+        Self { query: clean_query(text), kind: InputKind::Search, video: None }
+    }
+
+    fn cache_key(&self) -> String {
+        SongCache::key_of(&self.video.as_ref().map_or_else(|| self.query.clone(), Video::url))
+    }
 }
 
 /// Who follows a download, and how long it may take
@@ -122,17 +139,17 @@ impl Fetcher {
         link: Option<LinkKind>,
         waiter: Waiter,
     ) -> Result<Option<Arc<FetchedSong>>> {
-        let (query, kind) = self.searchable(query, link).await?;
-        if query.is_empty() {
+        let target = self.target_of(query, link).await?;
+        if target.query.is_empty() {
             return Ok(None);
         }
-        let key = SongCache::key_of(&query);
+        let key = target.cache_key();
         let Some(path) = self.cache.lookup(&key) else {
-            return self.downloaded_song(SongRequest { key, query, kind, waiter }).await;
+            return self.downloaded_song(SongRequest { key, target, waiter }).await;
         };
         SongCache::mark_used(&path);
         let probe = Probe::read(&path).await;
-        Ok(Some(self.cached_song(key, query, path, true, &probe)))
+        Ok(Some(self.cached_song(key, target.query, path, true, &probe)))
     }
 
     /// Another version of a Soulseek song: it is searched again, without the users who shared wrong versions.
@@ -152,8 +169,7 @@ impl Fetcher {
         self.cache.reject(&song.key).map_err(io_error)?;
         let request = SongRequest {
             key: song.key.clone(),
-            query: song.query.clone(),
-            kind: InputKind::Search,
+            target: Target { query: song.query.clone(), kind: InputKind::Search, video: None },
             waiter: Waiter { status: status.clone(), timeout: self.settings.song_timeout },
         };
         self.downloaded_song(request).await
@@ -193,24 +209,32 @@ impl Fetcher {
         self.cache.evict(in_use);
     }
 
-    /// A Spotify link becomes an "Artist - Title" search string (a playlist/album link gives its first track);
-    /// a search string is cleaned
-    async fn searchable(&self, query: &str, link: Option<LinkKind>) -> Result<(String, InputKind)> {
+    /// Spotify and YouTube video links become "Artist - Title" search strings (a Spotify playlist/album link
+    /// gives its first track); a search string is cleaned
+    async fn target_of(&self, query: &str, link: Option<LinkKind>) -> Result<Target> {
         match link {
-            None => Ok((clean_query(query), InputKind::Search)),
+            None => Ok(Target::search(query)),
             Some(LinkKind::Spotify) => {
                 let first = spotify::search_strings(&self.http, query, 1).await?.remove(0);
-                Ok((clean_query(&first), InputKind::Search))
+                Ok(Target::search(&first))
             }
-            Some(LinkKind::YouTube) => Ok((query.trim().into(), InputKind::YouTube)),
+            Some(LinkKind::YouTube) => self.youtube_target(query.trim()).await,
         }
+    }
+
+    async fn youtube_target(&self, link: &str) -> Result<Target> {
+        let Some(video) = Video::of_link(link) else {
+            return Ok(Target { query: link.into(), kind: InputKind::YouTube, video: None });
+        };
+        let title = video.search_string(&self.http).await?;
+        Ok(Target { video: Some(video), ..Target::search(&title) })
     }
 
     /// Downloads a song; with streaming on, returns it as soon as it can be played while it downloads
     async fn downloaded_song(self: &Arc<Self>, request: SongRequest) -> Result<Option<Arc<FetchedSong>>> {
         let (stream_to, mut stream) = mpsc::channel(1);
         let stream_to = self.settings.stream.then_some(stream_to);
-        let (key, query, status) = (request.key.clone(), request.query.clone(), request.waiter.status.clone());
+        let (key, query, status) = (request.key.clone(), request.target.query.clone(), request.waiter.status.clone());
         let (task, started) = self.downloads.join_or_start(&key, || {
             let fetcher = self.clone();
             async move { fetcher.download(request, stream_to).await }
@@ -327,18 +351,20 @@ impl Fetcher {
 
     async fn download(self: Arc<Self>, request: SongRequest, stream_to: Option<StreamTo>) -> Result<Option<PathBuf>> {
         let Some(Found { download, job: _job }) = self.find_download(&request, stream_to).await? else {
-            tracing::info!("nothing found for {:?}", request.query);
+            tracing::info!("nothing found for {:?}", request.target.query);
             return Ok(None);
         };
         request.waiter.status.send_replace(FetchStatus::Storing);
         let probe = Probe::read(&download.path).await;
-        Ok(Some(self.ingest(&request.key, &request.query, &download, &probe).await?))
+        Ok(Some(self.ingest(&request.key, &request.target.query, &download, &probe).await?))
     }
 
-    /// A file of the song Deezer identifies the search string as, or else of the plain search string
+    /// A file of the song Deezer identifies the search string as, or else of the plain search string. A video
+    /// is not identified: it may be another version of the song, such as a live one.
     async fn find_download(&self, request: &SongRequest, stream_to: Option<StreamTo>) -> Result<Option<Found>> {
-        let song = match request.kind {
-            InputKind::Search => self.deezer.identify(&request.query).await,
+        let target = &request.target;
+        let song = match (target.kind, &target.video) {
+            (InputKind::Search, None) => self.deezer.identify(&target.query).await,
             _ => None,
         };
         if let Some(song) = song {
@@ -346,7 +372,7 @@ impl Fetcher {
                 return Ok(Some(found));
             }
             let (artist, title, length) = (&song.artist, &song.title, song.length);
-            tracing::info!("no file of {artist} - {title} lasts {length} s; searching {:?} freely", request.query);
+            tracing::info!("no file of {artist} - {title} lasts {length} s; searching {:?} freely", target.query);
         }
         self.first_download(request, None, stream_to).await
     }
@@ -358,14 +384,15 @@ impl Fetcher {
         stream_to: Option<StreamTo>,
     ) -> Result<Option<Found>> {
         let job = Job {
-            input: request.query.clone(),
-            kind: request.kind,
+            input: request.target.query.clone(),
+            kind: request.target.kind,
             mode: SearchMode::Song,
             max_tracks: 1,
             timeout: request.waiter.timeout,
             idle_timeout: request.waiter.timeout,
             banned_users: self.cache.read_meta(&request.key).rejected_users,
             song,
+            video: request.target.video.clone(),
         };
         let watchers = Watchers { stream_to, status: Some(request.waiter.status.clone()) };
         let mut downloads = self.daemon.start(job, watchers).await?;
@@ -409,10 +436,10 @@ fn io_error(error: std::io::Error) -> SockseekError {
     SockseekError::new(format!("storing the download failed: {error}"))
 }
 
-/// Whitespace collapsed; no "=" (sockseek reads "key=value" pairs) and no leading "-" (it would look like an
-/// option)
+/// Whitespace collapsed; no "=" (sockseek reads "key=value" pairs), no quotes or backslashes (sockseek puts
+/// the text in a quoted yt-dlp argument) and no leading "-" (it would look like an option)
 pub(super) fn clean_query(text: &str) -> String {
-    let collapsed = text.replace('=', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = text.replace(['=', '"', '\\'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
     collapsed.trim_start_matches(['-', ' ']).to_owned()
 }
 
@@ -423,5 +450,6 @@ mod tests {
     #[test]
     fn cleans_queries() {
         assert_eq!(clean_query("  -- artist=x   song "), "artist x song");
+        assert_eq!(clean_query(r#"song" --exec "a\"#), "song --exec a");
     }
 }

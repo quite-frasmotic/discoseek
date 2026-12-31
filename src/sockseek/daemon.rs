@@ -2,7 +2,7 @@
 //! 4.0.0-beta.9; the API is not stable yet).
 //!
 //! The daemon does the searching and downloading. The bot submits an "extract" job (a search string, or a
-//! YouTube link) or a "song" job (a song Deezer identified), polls the workflow, and reads each
+//! YouTube playlist link) or a "song" job (a song Deezer identified), polls the workflow, and reads each
 //! finished file from a directory shared between the two containers (the API does not serve file content).
 
 use std::collections::HashSet;
@@ -21,6 +21,7 @@ use super::api::{
 use super::cache::is_audio;
 use super::deezer::KnownSong;
 use super::status::{FetchStatus, StatusSender};
+use super::youtube::Video;
 use super::{Origin, Result, SockseekError};
 use crate::config::SockseekConfig;
 
@@ -62,6 +63,8 @@ pub struct Job {
     pub banned_users: Vec<String>,
     /// The song the search string names: files must have its title and length
     pub song: Option<KnownSong>,
+    /// The video the yt-dlp fallback downloads, instead of the first search result
+    pub video: Option<Video>,
 }
 
 /// Who learns about a job while it runs
@@ -148,6 +151,9 @@ impl Daemon {
             if job.mode == SearchMode::Song {
                 settings["search"]["fastSearch"] = json!(self.fast_search);
             }
+        }
+        if let Some(video) = &job.video {
+            settings["ytDlp"]["ytdlpArgument"] = json!(ytdlp_argument(video));
         }
         let mut necessary = Map::new();
         if !job.banned_users.is_empty() {
@@ -429,6 +435,11 @@ fn error_text(body: &str) -> String {
     error.chars().take(ERROR_TEXT_LIMIT).collect()
 }
 
+/// sockseek's default yt-dlp arguments, with the video in place of the search result's id
+fn ytdlp_argument(video: &Video) -> String {
+    format!(r#""{}" -f bestaudio/best -o "{{savepath-noext}}.%(ext)s" -x"#, video.url())
+}
+
 /// What the job looks for: the identified song, or else the input for sockseek to read
 fn draft(job: &Job) -> Value {
     if let Some(song) = &job.song {
@@ -527,6 +538,7 @@ mod tests {
             idle_timeout: Duration::ZERO,
             banned_users: Vec::new(),
             song: Some(song),
+            video: None,
         };
         assert!(draft(&job).to_string().starts_with(r#"{"kind":"Song""#));
         let job = Job { song: None, ..job };
@@ -552,8 +564,13 @@ mod tests {
             idle_timeout: Duration::ZERO,
             banned_users: vec!["peer".into()],
             song: None,
+            video: Video::of_link("https://youtu.be/hFYzggWH3ZY"),
         };
         let settings = daemon.settings(&job);
+        assert_eq!(
+            settings["ytDlp"]["ytdlpArgument"],
+            r#""https://www.youtube.com/watch?v=hFYzggWH3ZY" -f bestaudio/best -o "{savepath-noext}.%(ext)s" -x"#
+        );
         assert_eq!(settings["extraction"], json!({"maxTracks": 1, "requestedMode": "Song"}));
         assert_eq!(
             settings["search"],

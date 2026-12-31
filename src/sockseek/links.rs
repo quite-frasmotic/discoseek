@@ -2,6 +2,8 @@
 
 use url::Url;
 
+use super::youtube::Video;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkKind {
     Spotify,
@@ -22,7 +24,8 @@ pub enum CollectionKind {
 }
 
 impl Link {
-    /// The link in the text, or `None` when the text is not a Spotify or YouTube link
+    /// The link in the text, or `None` when the text is not a Spotify or YouTube link. A link to a video in
+    /// a playlist is a link to the video.
     pub fn parse(text: &str) -> Option<Self> {
         let url = Url::parse(text.trim()).ok()?;
         if !matches!(url.scheme(), "http" | "https") {
@@ -34,7 +37,8 @@ impl Link {
         }
         if is_youtube_host(&host) {
             let has_list = url.query_pairs().any(|(key, _)| key == "list");
-            let is_playlist = has_list || url.path().trim_end_matches('/') == "/playlist";
+            let is_playlist =
+                Video::of_link(text).is_none() && (has_list || url.path().trim_end_matches('/') == "/playlist");
             let collection = is_playlist.then_some(CollectionKind::Playlist);
             return Some(Self { kind: LinkKind::YouTube, collection });
         }
@@ -72,8 +76,10 @@ mod tests {
         assert_eq!(album.collection, Some(CollectionKind::Album));
         let video = Link::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap();
         assert_eq!(video, Link { kind: LinkKind::YouTube, collection: None });
-        let list = Link::parse("https://youtube.com/watch?v=x&list=PL1").unwrap();
+        let list = Link::parse("https://youtube.com/playlist?list=PL1").unwrap();
         assert_eq!(list.collection, Some(CollectionKind::Playlist));
+        let video_in_list = Link::parse("https://youtube.com/watch?v=dQw4w9WgXcQ&list=PL1").unwrap();
+        assert_eq!(video_in_list, video);
         assert_eq!(Link::parse("daft punk around the world"), None);
         assert_eq!(Link::parse("https://example.com/playlist/1"), None);
     }
